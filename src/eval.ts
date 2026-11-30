@@ -18,7 +18,7 @@ export interface EvalResult {
   // codes and reason codes, never from server text (see comment.ts).
   reason?: NotRunReason;
 }
-export type NotRunReason = 'insufficient_credits' | 'daily_limit' | 'rate_limited' | 'api_key_rejected'
+export type NotRunReason = 'insufficient_credits' | 'payment_required' | 'daily_limit' | 'rate_limited' | 'api_key_rejected'
   | 'service_error' | 'evaluation_error';
 export interface DimensionScore { name: string; score: number; ciHigh: number | null }
 const isScore = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
@@ -40,10 +40,11 @@ export const unavailable = (message = 'PR diff evaluation is not available. No c
 export const evaluationError = (): EvalResult => ({ ...unavailable('Trust Review service could not complete the request. No passing gate was issued.'), status: 'error' });
 // An error result that says why. Same gate as any error: never a pass.
 export const notRun = (reason: NotRunReason, runId?: string): EvalResult => ({ ...evaluationError(), reason, runId });
-// Why a non-2xx answer means nothing was scored: out of credits (402), daily
+// Why a non-2xx answer means nothing was scored: out of credits or per-agent plan
+// payment required (402, TRUS-2635), daily
 // limit or plain throttling (429), a rejected key (401/403), else a service
 // error. Only the status and the reason code are read; server text never is.
-const REFUSAL_CODES: Record<string, NotRunReason> = { insufficient_credits: 'insufficient_credits', tr_daily_limit_reached: 'daily_limit' };
+const REFUSAL_CODES: Record<string, NotRunReason> = { insufficient_credits: 'insufficient_credits', per_agent_payment_required: 'payment_required', tr_daily_limit_reached: 'daily_limit' };
 async function refusal(response: Response): Promise<never> {
   const status = response.status;
   if (status === 401 || status === 403) throw new ReviewApiError(status, 'api_key_rejected');
