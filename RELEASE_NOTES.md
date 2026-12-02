@@ -1,3 +1,13 @@
+# Unreleased — the PR says when a payment method is required (TRUS-2635)
+
+- A 402 `per_agent_payment_required` from the gateway (an org on the per-agent
+  plan whose trial ended without a card, or whose payment failed) now reads
+  "not run: payment method required" with what to do next, instead of
+  "service error".
+- Chosen from the status and reason code only; server text is never shown.
+- Gate unchanged: an `error` result, never a pass. A gateway that never sends
+  the code behaves exactly as v1.3.0.
+
 # v1.3.0 — AI code found by its imports, not only its path (TRUS-2642)
 
 - A changed source file (`.py .js .jsx .ts .tsx .mjs .cjs`) that matches no path
