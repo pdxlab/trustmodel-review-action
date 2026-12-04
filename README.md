@@ -41,6 +41,7 @@ permissions:
   contents: read
   pull-requests: write
   statuses: write
+  id-token: write   # GitHub's proof that this run is in this repo; no manual setup needed
 jobs:
   trust-review:
     runs-on: ubuntu-latest
@@ -289,6 +290,7 @@ permissions:
   contents: read
   pull-requests: write
   statuses: write
+  id-token: write
 concurrency:
   group: trust-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
@@ -365,6 +367,7 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
+  id-token: write
   security-events: write   # only needed for the upload step
 
 steps:

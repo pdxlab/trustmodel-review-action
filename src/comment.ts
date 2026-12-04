@@ -55,6 +55,31 @@ const NOT_RUN: Record<NotRunReason, { title: string; what: string; next: string;
     next: 'Re-run this workflow to try again.',
     status: 'Trust Review service error; no passing gate issued',
   },
+  // TRUS-2689: repository verification.
+  repo_not_connected: {
+    title: 'not run: repository not verified',
+    what: 'This workflow did not send GitHub\'s proof that it runs in this repository, so TrustModel could not read the changed files.',
+    next: 'Add `id-token: write` under `permissions:` in this workflow and install the trustmodel-review GitHub App on this repository, then re-run. Pull requests from forks cannot be verified and are not scored.',
+    status: 'TR: Not run, repository not verified. Add id-token: write',
+  },
+  repo_not_verified: {
+    title: 'not run: repository not verified',
+    what: 'GitHub could not confirm that this run comes from this repository.',
+    next: 'Re-run this workflow. If it keeps happening, check that the workflow runs on `pull_request` in this repository.',
+    status: 'TR: Not run, repository not verified',
+  },
+  github_app_not_installed: {
+    title: 'not run: GitHub App not installed',
+    what: 'The trustmodel-review GitHub App is not installed on this repository, so TrustModel cannot read the changed files.',
+    next: 'Install the trustmodel-review GitHub App on this repository (all repositories, or select this one), then re-run this workflow.',
+    status: 'TR: Not run, install the trustmodel-review GitHub App',
+  },
+  repo_verification_unavailable: {
+    title: 'not run: verification unavailable',
+    what: 'TrustModel could not reach GitHub to verify this repository.',
+    next: 'Re-run this workflow to try again.',
+    status: 'TR: Not run, GitHub verification unavailable. Re-run',
+  },
 };
 
 function prComment(result: EvalResult, mode: ReviewMode): string {

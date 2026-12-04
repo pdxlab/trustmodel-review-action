@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import * as github from '@actions/github';
 import { detectAiChangeSet } from './detector';
-import { runEval, EvalResult, verifiedPass, notRun, skipped, ReviewApiError } from './eval';
+import { runEval, EvalResult, verifiedPass, notRun, skipped, ReviewApiError, requestOidcToken } from './eval';
 import { publishResult } from './comment';
 import { readTrustmodelConfig, ReviewMode } from './config';
 import { normalizeWebsiteDomain, scanWebsite, WebsiteResult } from './website';
@@ -49,8 +49,12 @@ export async function run(): Promise<void> {
     } else {
       const domain = core.getInput('website_domain');
       if (domain) websiteRequest = { baseUrl: cfg.baseUrl, domain: normalizeWebsiteDomain(domain) };
+      // TRUS-2689: GitHub's proof that this run is in this repository (needs id-token: write).
+      const oidcToken = await requestOidcToken();
+      core.info(oidcToken ? 'Sending GitHub OIDC proof of this repository.'
+                          : 'No GitHub OIDC token (add `permissions: id-token: write`; fork PRs never get one).');
       result = await runEval({ cfg, changedFiles: detected.pathMatched, importMatchedFiles: detected.importMatched,
-                             baseSha: pr.base.sha, headSha: pr.head.sha,
+                             oidcToken, baseSha: pr.base.sha, headSha: pr.head.sha,
                              repo: `${ctx.repo.owner}/${ctx.repo.repo}`, prNumber: pr.number });
     }
   } catch (error) {

@@ -1,3 +1,4 @@
+import * as core from '@actions/core';
 import { Config, ReviewMode } from './config';
 
 export type EvalStatus = 'skipped' | 'not_available' | 'passed' | 'failed' | 'error';
@@ -19,7 +20,29 @@ export interface EvalResult {
   reason?: NotRunReason;
 }
 export type NotRunReason = 'insufficient_credits' | 'payment_required' | 'daily_limit' | 'rate_limited' | 'api_key_rejected'
-  | 'service_error' | 'evaluation_error';
+  | 'service_error' | 'evaluation_error'
+  // TRUS-2689: the repository could not be verified (see requestOidcToken).
+  | 'repo_not_verified' | 'github_app_not_installed' | 'repo_verification_unavailable' | 'repo_not_connected';
+// Reason codes the gateway sends on a not_available answer to a request that carried an OIDC token.
+const VERIFY_REASONS: Record<string, NotRunReason> = {
+  repo_not_verified: 'repo_not_verified', github_app_not_installed: 'github_app_not_installed',
+  repo_verification_unavailable: 'repo_verification_unavailable',
+};
+// TRUS-2689: GitHub's signed proof that this run is in this repository, so TrustModel
+// can score it without any manual setup. Needs `permissions: id-token: write`; PRs
+// from forks never get one. Without it the request is sent exactly as before.
+export const OIDC_AUDIENCE = 'trustmodel-review';
+export async function requestOidcToken(getIDToken: (aud: string) => Promise<string> = core.getIDToken): Promise<string | undefined> {
+  if (!process.env.ACTIONS_ID_TOKEN_REQUEST_URL) return undefined; // no id-token permission
+  try {
+    const token = await getIDToken(OIDC_AUDIENCE);
+    if (!token) return undefined;
+    core.setSecret(token);
+    return token;
+  } catch {
+    return undefined;
+  }
+}
 export interface DimensionScore { name: string; score: number; ciHigh: number | null }
 const isScore = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
 // Extra detail, never a gate input: a malformed entry is dropped, never an error.
@@ -96,6 +119,8 @@ export function parseResult(data: unknown): EvalResult {
     reportUrl: typeof d.report_url === 'string' && /^https:\/\//.test(d.report_url) ? d.report_url : undefined,
     runId: typeof d.run_id === 'string' ? d.run_id : undefined,
     ...(d.status === 'error' ? { reason: 'evaluation_error' as const } : {}),
+    ...(d.status === 'not_available' && typeof d.reason === 'string' && VERIFY_REASONS[d.reason]
+      ? { reason: VERIFY_REASONS[d.reason] } : {}),
     ...(d.pr_diff_evaluated ? {
       threshold: Number.isInteger(d.threshold) && (d.threshold as number) >= 1 && (d.threshold as number) <= 100 ? d.threshold as number : undefined,
       dimensions: parseDimensions(d.dimension_variance),
@@ -107,13 +132,16 @@ export interface RunEvalOpts {
   cfg: Config; changedFiles: string[]; baseSha: string; headSha: string; repo: string; prNumber: number;
   // TRUS-2642: paths found by an AI SDK import on this runner. Paths only.
   importMatchedFiles?: string[];
+  // TRUS-2689: from requestOidcToken. Sent as a header, never in the body or logs.
+  oidcToken?: string;
   transport?: typeof fetch; timeoutMs?: number; pollIntervalMs?: number;
 }
 export async function runEval(opts: RunEvalOpts): Promise<EvalResult> {
   if (!opts.cfg.apiKey) return unavailable('PR diff evaluation is not available. An API key is required to record metadata.');
   const transport = opts.transport ?? fetch;
   const deadline = Date.now() + (opts.timeoutMs ?? 300_000);
-  const headers = { 'Content-Type': 'application/json', 'X-API-Key': opts.cfg.apiKey };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-API-Key': opts.cfg.apiKey,
+    ...(opts.oidcToken ? { 'X-GitHub-OIDC-Token': opts.oidcToken } : {}) };
   const response = await transport(`${opts.cfg.baseUrl}/v1/pr-trust/review/`, {
     method: 'POST', headers,
     body: JSON.stringify({ repo: opts.repo, pr_number: opts.prNumber, base_sha: opts.baseSha, head_sha: opts.headSha,
@@ -137,5 +165,8 @@ export async function runEval(opts: RunEvalOpts): Promise<EvalResult> {
     if (!poll.ok) await refusal(poll);
     data = await poll.json() as Record<string, unknown>;
   }
-  return parseResult(data);
+  const result = parseResult(data);
+  // No OIDC token and no more specific answer: the likely fix is on this workflow.
+  if (!opts.oidcToken && result.status === 'not_available' && !result.reason) return { ...result, reason: 'repo_not_connected' };
+  return result;
 }
