@@ -20,6 +20,9 @@
 - Chosen from the status and reason code only; server text is never shown.
 - Gate unchanged: an `error` result, never a pass. A gateway that never sends
   the code behaves exactly as v1.3.0.
+- The gateway now refuses only after the org's free daily reviews are used, so
+  the message says so, gives the price ($0.10 per active repository per day) and
+  that free runs reset at 00:00 UTC.
 
 # v1.3.0 — AI code found by its imports, not only its path (TRUS-2642)
 

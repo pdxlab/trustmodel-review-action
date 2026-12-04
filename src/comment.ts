@@ -18,11 +18,11 @@ const NOT_RUN: Record<NotRunReason, { title: string; what: string; next: string;
     next: 'Add credits in the TrustModel console (Billing), then re-run this workflow. Free runs reset daily at 00:00 UTC.',
     status: 'TR: Not run, out of credits. Add credits in the TrustModel console',
   },
-  // TRUS-2635: the org's per-agent plan trial ended without a card, or a payment failed.
+  // TRUS-2635: no card after the trial (or a failed payment) and today's free reviews are used.
   payment_required: {
     title: 'not run: payment method required',
-    what: 'Your TrustModel organization\'s per-agent plan needs a payment method: the free trial has ended or the last payment did not go through.',
-    next: 'Add or update a card in the TrustModel console (Billing), then re-run this workflow.',
+    what: 'Your TrustModel organization has used today\'s free Trust Review runs and has no working payment method: the free trial has ended or the last payment did not go through.',
+    next: 'Add or update a card in the TrustModel console (Billing) for $0.10 per active repository per day, then re-run this workflow. Free runs reset daily at 00:00 UTC.',
     status: 'TR: Not run, payment required. Add a card in the TrustModel console',
   },
   daily_limit: {
