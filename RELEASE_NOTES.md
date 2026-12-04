@@ -1,3 +1,16 @@
+# Unreleased — repositories verified by GitHub, no manual setup (TRUS-2689)
+
+- With `permissions: id-token: write`, the Action sends GitHub's signed OIDC token
+  (audience `trustmodel-review`) in an `X-GitHub-OIDC-Token` header. It proves the
+  run is in this repository, so TrustModel scores it as soon as the trustmodel-review
+  GitHub App is installed on the repo, without anyone linking the install by hand.
+- Without the permission, or on a PR from a fork, no token is sent and the request
+  is exactly as before. If the PR then is not scored, the comment says to add
+  `id-token: write` and install the App.
+- New PR messages, from the reason code only: repository not verified, GitHub App
+  not installed, verification unavailable. Gate unchanged: never a pass.
+- A gateway that does not check the token behaves exactly as before.
+
 # Unreleased — the PR says when a payment method is required (TRUS-2635)
 
 - A 402 `per_agent_payment_required` from the gateway (an org on the per-agent

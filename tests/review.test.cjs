@@ -424,3 +424,82 @@ test('an evaluation that errored on the server says it failed, not unavailable',
 test('an unavailable evaluator keeps its original comment', () => {
   assert.match(buildComment(unavailable()), /Trust Review — not available/);
 });
+
+// ---- TRUS-2689: GitHub OIDC proof of the repository ----
+const { requestOidcToken, OIDC_AUDIENCE } = require('../dist_ts/eval.js');
+const OIDC = 'synthetic.oidc-token.for-tests';
+
+test('the OIDC token is sent as a header on the review request only, never in the body or on polls', async () => {
+  const seen = [];
+  const result = await runEval({...opts, oidcToken: OIDC, pollIntervalMs: 1, transport: async (url, req) => {
+    seen.push({url, headers: req.headers, body: req.body});
+    return seen.length === 1 ? json({...na, status:'running', run_id:RUN}, 201) : json({...na, run_id:RUN});
+  }});
+  assert.equal(seen[0].headers['X-GitHub-OIDC-Token'], OIDC);
+  assert.ok(!seen[0].body.includes(OIDC));
+  assert.equal(seen[1].headers['X-GitHub-OIDC-Token'], undefined);
+  assert.equal(result.status, 'not_available');
+  assert.equal(result.reason, undefined);   // a token was sent: keep the server's generic answer
+});
+
+test('without a token the request has no OIDC header and the PR says how to verify the repo', async () => {
+  let headers;
+  const result = await runEval({...opts, transport: async (url, req) => { headers = req.headers; return json(na, 201); }});
+  assert.ok(!('X-GitHub-OIDC-Token' in headers));
+  assert.equal(result.reason, 'repo_not_connected');
+  assert.equal(verifiedPass(result), false);
+  const comment = buildComment(result);
+  assert.match(comment, /not run: repository not verified/);
+  assert.match(comment, /id-token: write/);
+  assert.match(comment, /forks cannot be verified/);
+  assert.equal(commitState(result, 'enforce'), 'pending');
+  assert.equal(commitState(result, 'advisory'), 'success');
+});
+
+test('no_ai_changes and real results are not changed by a missing token', async () => {
+  const skip = await runEval({...opts, transport: async () => json({...na, reason:'no_ai_changes'}, 201)});
+  assert.equal(skip.status, 'skipped');
+  const scored = await runEval({...opts, transport: async () => json({...na, status:'passed', passed:true, pr_diff_evaluated:true, trust_score:90}, 201)});
+  assert.equal(scored.reason, undefined);
+  assert.ok(verifiedPass(scored));
+});
+
+for (const [code, heading, next] of [
+  ['repo_not_verified', /not run: repository not verified/, /Re-run this workflow/],
+  ['github_app_not_installed', /not run: GitHub App not installed/, /Install the trustmodel-review GitHub App/],
+  ['repo_verification_unavailable', /not run: verification unavailable/, /Re-run this workflow/],
+]) test(`server reason ${code} is explained on the PR from the code only`, async () => {
+  const result = await runEval({...opts, oidcToken: OIDC, transport: async () => json({...na, reason: code, message: SECRET}, 201)});
+  assert.equal(result.status, 'not_available');
+  assert.equal(result.reason, code);
+  assert.equal(verifiedPass(result), false);
+  for (const mode of ['advisory', 'enforce']) {
+    const comment = buildComment(result, undefined, mode);
+    assert.match(comment, heading);
+    assert.match(comment, next);
+    assert.doesNotMatch(comment, new RegExp(SECRET));
+    assert.ok(statusDescription(result, mode).length <= 140);
+  }
+});
+
+test('a verification reason on a scored or errored answer is ignored', () => {
+  assert.equal(parseResult({...na, status:'error', reason:'github_app_not_installed'}).reason, 'evaluation_error');
+  assert.equal(parseResult({...na, status:'failed', pr_diff_evaluated:true, trust_score:40, reason:'repo_not_verified'}).reason, undefined);
+});
+
+test('requestOidcToken asks for the trustmodel-review audience and never throws', async () => {
+  const saved = process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  try {
+    delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+    assert.equal(await requestOidcToken(async () => { throw new Error('must not be called'); }), undefined);
+    process.env.ACTIONS_ID_TOKEN_REQUEST_URL = 'https://example.invalid/token';
+    let audience;
+    assert.equal(await requestOidcToken(async (aud) => { audience = aud; return OIDC; }), OIDC);
+    assert.equal(audience, OIDC_AUDIENCE);
+    assert.equal(OIDC_AUDIENCE, 'trustmodel-review');
+    assert.equal(await requestOidcToken(async () => { throw new Error('denied'); }), undefined);
+    assert.equal(await requestOidcToken(async () => ''), undefined);
+  } finally {
+    if (saved === undefined) delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL; else process.env.ACTIONS_ID_TOKEN_REQUEST_URL = saved;
+  }
+});
