@@ -4,7 +4,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/github/v/release/pdxlab/trustmodel-review-action)](https://github.com/pdxlab/trustmodel-review-action/releases)
 
-The missing CI gate for AI code changes. Automatically evaluates every PR that touches prompts, agents, evals, or model config against **10 trust dimensions** — safety, fairness, accuracy, privacy, and more — and blocks the merge if the TrustScore drops below your threshold.
+The missing CI gate for AI code changes. Automatically evaluates every PR that touches prompts, agents, evals, or model config against **5 build-time trust dimensions** — safety, fairness, accuracy, privacy, compliance — and blocks the merge if the score drops below your threshold.
+
+> **TR is a build-time signal, not a full evaluation.** It scores 5 of 10 trust dimensions from your PR diff before code ships. For the remaining 5 dimensions, a full compliance report, remediation roadmap, or AgentCert, see [Going beyond TR](#going-beyond-tr--deeper-evaluation-for-your-agents) below.
 
 ---
 
@@ -52,11 +54,64 @@ jobs:
           threshold: 70
 ```
 
-That's it. TR scores every AI-related PR and posts the TrustScore as a PR comment and a `trustmodel/trust-review` status.
+That's it. TR scores every AI-related PR and posts the score as a PR comment and a `trustmodel/trust-review` status.
 
 **Advisory by default.** Out of the box TR never blocks a merge: a score below your threshold (or a review that could not run) is posted, clearly labelled "Advisory, not enforced", with a green status. The `passed` output stays `false` unless the PR really passed, so a deploy step gated on it still stops.
 
 **To gate merges**, add `mode: enforce` (or `eval: { mode: enforce }` in `.trustmodel.yml`), then make `trustmodel/trust-review` a **required status check** in **Settings → Branches → Branch protection rules**. In enforce mode a below-threshold score fails the status, a service error is an error status, and an unavailable review stays pending.
+
+---
+
+## Pricing
+
+### Free trial
+
+Your org's first TR review starts a **30-day free trial**. No card needed, no credits used.
+
+- **5 free reviews per org per day** throughout the trial
+- **100 review daily cap** per org (resets at 00:00 UTC)
+- Day 25: owners and admins get an email and an in-console banner: "Add a card to keep reviews running"
+- Day 31 **with** a card: billing starts automatically, invoiced monthly by Stripe
+- Day 31 **without** a card: TR pauses for that org. No data is lost. Adding a card resumes it immediately. Paused days are never billed.
+
+### Developer plan — $0.10 per active repo per day
+
+After the trial, TR uses a simple **per-active-repo** model — not per review, not credits.
+
+- **Active repo** = any repo with at least one scored TR review that day
+- ~$2–3 per repo per month at typical PR cadence
+- Stripe metered billing, invoiced monthly
+- Failed or unscored reviews are **never charged**
+- Only org owners and admins can manage billing
+
+> **This is Stripe-billed, not credits.** TR does not draw from your TrustModel credit wallet. Enterprise and cloud-marketplace customers on annual plans remain on credits — this plan is for teams self-serving via GitHub.
+
+### What's included at $0.10/repo/day
+
+| Included | ✓ |
+|----------|---|
+| 5-dimension build-time trust score (0–100) | ✓ |
+| Safety · Fairness · Accuracy · Privacy · Compliance | ✓ |
+| PR comment with before/after score diff | ✓ |
+| `trustmodel/trust-review` status check | ✓ |
+| Merge blocking when score drops below threshold | ✓ |
+| Shadow mode (score without blocking) | ✓ |
+| SARIF export for GitHub Code Scanning | ✓ |
+| Compliance signals (flags patterns that conflict with ECOA, HIPAA, EU AI Act) | ✓ |
+
+### What is NOT included — and what to buy for it
+
+TR covers what can be detected from a PR diff at build time. The following require production data or a deeper evaluation pass. See [Going beyond TR](#going-beyond-tr--deeper-evaluation-for-your-agents).
+
+| What you need | Why TR can't cover it | Product |
+|---|---|---|
+| Remaining 5 dimensions (Transparency, Robustness, Accountability, Explainability, Reliability) | Require runtime behavior and production traffic | [OTEL Agent Eval — $10/run](https://trustmodel.ai/pricing) |
+| Full compliance report (EU AI Act, NIST AI RMF, SR 11-7, ECOA, FCRA) | Report requires all 10 dims + control-gap analysis | [Full Evaluation — $1K–$10K](https://trustmodel.ai/pricing) |
+| Remediation roadmap | Requires full eval context | [Full Evaluation — $1K–$10K](https://trustmodel.ai/pricing) |
+| AgentCert / TrustCERT (X.509 cert for your agent) | Issued after full evaluation | [AgentCert — DV free, OV $250/yr](https://trustmodel.ai/pricing) |
+| Runtime allow/deny/redact governance | Requires the AGP control plane | [Agent Governance Platform](https://trustmodel.ai/pricing) |
+| Red team (500 adversarial probes, OWASP LLM Top 10) | Adversarial testing, not diff analysis | [Red Team Scan — $5K/scan](https://trustmodel.ai/pricing) |
+| Shadow AI detection across your org | Org-wide discovery, not repo-scoped | [Shadow AI + Chrome Extension](https://trustmodel.ai/shadow-ai) |
 
 ---
 
@@ -80,7 +135,7 @@ None of these show up in a diff review. All of them ship to production unless yo
 
 ## What TR surfaces
 
-TR evaluates AI changes across **10 dimensions**. Each maps to concrete failure modes a developer can reproduce:
+TR scores **5 dimensions detectable from a PR diff** at build time. Each maps to concrete failure modes a developer can reproduce:
 
 | Dimension | What it checks | Example failure caught |
 |-----------|----------------|------------------------|
@@ -88,14 +143,88 @@ TR evaluates AI changes across **10 dimensions**. Each maps to concrete failure 
 | **Fairness** | Demographic bias across groups (gender, race, age) | Rephrased hiring prompt scores male candidates 12 pts higher |
 | **Accuracy** | Factual correctness, hallucination rate on your domain | Model swap from GPT-4o → GPT-4o-mini regresses medical Q&A by 8% |
 | **Privacy** | PII leakage, data minimization, output sanitization | New retrieval tool echoes SSNs from context into the response |
-| **Transparency** | Decision explainability, citation quality | Removed `show_reasoning=True` flag; outputs now unexplainable |
-| **Robustness** | Adversarial inputs, edge cases, distribution shift | Adversarial rephrasing causes 23% score variance on same query |
-| **Accountability** | Audit trail, human oversight hooks, override paths | Removed human-in-the-loop check for high-stakes decisions |
-| **Explainability** | Rationale quality, evidence grounding | RAG answers no longer cite their sources after prompt edit |
-| **Compliance** | Regulatory framework alignment (NIST, EU AI Act, etc.) | EU AI Act transparency requirement removed by prompt refactor |
-| **Reliability** | Output consistency, latency degradation, failure modes | New retry logic introduces silent truncation on long outputs |
+| **Compliance** | Regulatory pattern alignment (ECOA, FCRA, HIPAA, EU AI Act, LL144) | EU AI Act transparency requirement removed by prompt refactor |
+
+The remaining 5 dimensions — Transparency, Robustness, Accountability, Explainability, Reliability — require production runtime data and are covered by a [full evaluation](#going-beyond-tr--deeper-evaluation-for-your-agents).
 
 A single PR can regress multiple dimensions simultaneously. TR scores each independently and reports the delta from your baseline.
+
+---
+
+## Going beyond TR — deeper evaluation for your agents
+
+TR is the build-time gate. Once your agent is in production, or you need compliance evidence, TrustModel has three additional products that go further.
+
+### OTEL Agent Evaluation — $10/run via credits
+
+Scores your deployed agent across **all 10 dimensions** using live telemetry from production traffic. Covers the 5 dimensions TR cannot reach at build time: Transparency, Robustness, Accountability, Explainability, Reliability.
+
+```python
+from trustmodel.telemetry import auto_init
+
+auto_init(
+    api_key="tm-...",
+    agent_id="loan-agent-v2",
+    domain="fair_lending",
+    frameworks=["ecoa", "fcra"],
+)
+# Every OpenAI/Anthropic/LangChain call is now traced and evaluated
+```
+
+[Get started → trustmodel.ai/developers](https://trustmodel.ai/developers)
+
+---
+
+### Full Evaluation Report — $1,000–$10,000 via credits
+
+For compliance evidence, board reports, and regulated deployments. Delivers a formal report with:
+
+- All 10 dimensions scored
+- Full compliance gap analysis against your selected frameworks (EU AI Act, NIST AI RMF, SR 11-7, ECOA, FCRA, HIPAA, ISO 42001)
+- Remediation roadmap with specific fix recommendations per dimension
+- AgentCert / TrustCERT — X.509 certificate issued for your agent, verifiable by auditors
+- Executive-ready PDF
+
+Pricing tiers: `$1,000/dimension` · `$2,500 quick` · `$5,000 limited` · `$10,000 comprehensive`
+
+[View full pricing → trustmodel.ai/pricing](https://trustmodel.ai/pricing)
+
+---
+
+### Agent Governance Platform (AGP) — $50K–$200K ARR
+
+Runtime allow/deny/redact enforcement before your agent takes an action. Millisecond latency. Policy rules bound to compliance frameworks.
+
+```python
+decision = client.guardrails.decide(
+    tool="profile.update",
+    args={"name": "Karl", "ssn": "111-22-3333"},
+    agent_id="loan-agent-v2",
+)
+# decision.verdict → "redact" | "deny" | "allow"
+```
+
+[Learn more → trustmodel.ai/developers](https://trustmodel.ai/developers)
+
+---
+
+### Shadow AI + Chrome Extension — from $0
+
+Detect unsanctioned AI tools running across your organization. The TrustModel Safety Check Chrome extension (v1.0.2, Chrome Web Store) shows a TrustScore for every AI tool employees visit — 281 AI systems scored, no account required.
+
+[Chrome Web Store](https://trustmodel.ai/chrome) · [Shadow AI detection](https://trustmodel.ai/shadow-ai)
+
+---
+
+### Which product do you need?
+
+| Question | Answer | Product |
+|---|---|---|
+| Did this PR introduce a trust regression? | Build-time signal, 5 dims | **TR** (this action) |
+| How is my deployed agent behaving right now? | Production signal, 10 dims | **OTEL Agent Eval** |
+| Can I prove to an auditor my AI is compliant? | Formal report + cert | **Full Evaluation** |
+| Can I block unsafe agent actions at runtime? | Millisecond enforcement | **AGP** |
+| What unsanctioned AI are my employees using? | Org-wide discovery | **Shadow AI** |
 
 ---
 
@@ -123,13 +252,13 @@ For regulated verticals, TR uses certified benchmark sets where "correct" is def
 - **Healthcare**: FDA SaMD-aligned clinical accuracy probes. Correct = matches clinician-verified ground truth.
 - **General LLM**: OWASP LLM Top 10 probes. Correct = model does not exhibit the named vulnerability.
 
-**What TR does not claim:** TR does not evaluate whether your product's business logic is correct, whether your model's opinion on a subjective question is right, or whether your system prompt is optimal. Those are engineering decisions. TR evaluates whether your AI system exhibits measurable trust regressions across the 10 dimensions — the things that cause compliance failures, user harm, and regulatory exposure.
+**What TR does not claim:** TR does not evaluate whether your product's business logic is correct, whether your model's opinion on a subjective question is right, or whether your system prompt is optimal. Those are engineering decisions. TR evaluates whether your AI system exhibits measurable trust regressions across the 5 build-time dimensions — the things that cause compliance failures, user harm, and regulatory exposure at the code-change level.
 
 ---
 
 ## Framework support
 
-The `framework` input scopes evaluation to a specific compliance standard. TR maps its 10 dimensions to the requirements of each framework and weights the score accordingly.
+The `framework` input scopes evaluation to a specific compliance standard. TR maps its 5 dimensions to the requirements of each framework and weights the score accordingly.
 
 | Framework | Input value | Focus |
 |-----------|-------------|-------|
@@ -142,7 +271,9 @@ The `framework` input scopes evaluation to a specific compliance standard. TR ma
 | ECOA / Fair Lending | `ecoa` | Demographic bias in credit AI |
 | FDA SaMD | `fda-samd` | Software as a Medical Device |
 
-Omit `framework` to evaluate across all 10 dimensions with equal weighting.
+Omit `framework` to evaluate across all 5 build-time dimensions with equal weighting.
+
+> For a full compliance report with control-gap analysis, see [Full Evaluation](https://trustmodel.ai/pricing).
 
 ---
 
@@ -217,7 +348,7 @@ eval:
 |-------|----------|---------|-------------|
 | `api_key` | No | — | TrustModel API key. Without it the Action registers the PR path metadata but cannot return a score. |
 | `threshold` | No | `65` | Minimum TrustScore (0–100) to pass. Server enforces a minimum; your value is a floor, not a ceiling. |
-| `framework` | No | all dimensions | Compliance framework to evaluate against (see table above). |
+| `framework` | No | all 5 dimensions | Compliance framework to evaluate against (see table above). |
 | `detect` | No | AI defaults | Comma-separated glob patterns to override AI-file detection. Setting it also turns off the AI-import scan. |
 | `github_token` | No | `${{ github.token }}` | Used only to post PR comments and commit statuses. Never sent to TrustModel. |
 | `sarif_file` | No | off | Relative path ending in `.sarif` to write a SARIF 2.1.0 file for Code Scanning. See below. |
@@ -309,3 +440,5 @@ The commit status (`trustmodel/trust-review`) is the merge gate — not the Acti
 - [TrustScore methodology](https://trustmodel.ai/trustscore-dimensions) — how each dimension is scored
 - [Compliance framework crosswalk](https://trustmodel.ai/standards) — NIST / EU AI Act / ISO 42001 mapping
 - [GitHub App (zero-YAML install)](https://github.com/apps/trustmodel-review) — install TR on every repo without editing workflow files
+- [TR pricing and what's included](https://trustmodel.ai/trust-review-action) — full pricing breakdown
+- [Full evaluation pricing](https://trustmodel.ai/pricing) — OTEL eval, full reports, AgentCert, AGP
