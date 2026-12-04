@@ -10,7 +10,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 def main():
     root = Path(__file__).resolve().parents[1]
-    calls, state = [], {'expected_state': 'pending', 'website': True, 'wrong_key': False}
+    calls, state = [], {'expected_state': 'pending', 'website': True, 'wrong_key': False, 'client': 'action'}
+    oidc_token = 'oidc-fixture-token-only'
 
     class Fixture(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -21,7 +22,12 @@ def main():
             body = json.loads(raw) if raw else None
             calls.append((self.command, self.path, body))
             status = 200
-            if self.path == '/v1/public/site-score/trustmodel.ai/':
+            if self.path.startswith('/oidc'):
+                # TRUS-2689: the Actions OIDC token endpoint (core.getIDToken).
+                assert self.headers.get('Authorization') == 'Bearer oidc-request-fixture-only'
+                assert 'audience=trustmodel-review' in self.path, self.path
+                data = {'value': oidc_token}
+            elif self.path == '/v1/public/site-score/trustmodel.ai/':
                 assert not self.headers.get('Authorization') and not self.headers.get('X-API-Key')
                 data = {'domain': 'trustmodel.ai', 'assessed': True, 'trust_score': 100}
             elif self.path == '/v1/pr-trust/review/':
@@ -30,6 +36,9 @@ def main():
                 assert body['changed_files'] == ['agents/run.py']
                 assert 'github_token' not in body and 'changed_assets' not in body
                 assert 'SOURCE_SENTINEL' not in raw.decode()
+                # TRUS-2689: the OIDC proof is a header, only when the run has one.
+                assert self.headers.get('X-GitHub-OIDC-Token') == (oidc_token if state.get('oidc') else None)
+                assert oidc_token not in raw.decode()
                 data = {'status': 'not_available', 'passed': False, 'pr_diff_evaluated': False,
                         'trust_score': None, 'message': 'No code was evaluated. No passing gate was issued.'}
                 status = 201
@@ -58,8 +67,14 @@ def main():
                 elif '/comments' in self.path and self.command == 'GET':
                     data = []
                 elif '/comments' in self.path:
+                    # TRUS-2689: the built Action without an OIDC token says how to verify
+                    # the repo; the local runner, a run with no API key (never sent) and
+                    # a run that sent a token keep the generic unavailable comment.
                     expected = ('Trust Review — not passed' if state.get('scored') else
                                 'Trust Review — not run: API key rejected' if state['wrong_key'] else
+                                'Trust Review — not run: repository not verified'
+                                if state['client'] == 'action' and not state.get('oidc')
+                                and not state.get('missing_key') else
                                 'Trust Review — not available')
                     assert expected in body['body'], body['body']
                     if state['website']:
@@ -127,11 +142,13 @@ def main():
             settings = work / 'runner.env'
             settings.write_text(f'TRUSTMODEL_BASE_URL={origin}\nTRUSTMODEL_API_KEY=tm-fixture-only\n'
                                 'GITHUB_TOKEN=gh-fixture-only\nTRUSTREVIEW_POST_GITHUB=true\nTRUSTREVIEW_DETECT=agents/**\n')
+            state['client'] = 'runner'
             runner = subprocess.run([str(root / 'scripts/run-trust-review.sh'), '--repo', 'acme/app', '--pr', '1',
                                      '--env-file', str(settings), '--website-domain', 'trustmodel.ai', '--json'],
                                     cwd=work, env={**os.environ, 'PYTHONPATH': str(shim)},
                                     capture_output=True, text=True, timeout=40)
             assert runner.returncode == 2, runner.stdout + runner.stderr
+            state['client'] = 'action'
             result = json.loads(runner.stdout)
             assert result['trust_score'] is None and result['passed'] is False
             assert result['website_scan']['trust_score'] == 100
@@ -143,6 +160,7 @@ def main():
             state['website'] = False
             env['INPUT_WEBSITE_DOMAIN'] = ''
             env['INPUT_API_KEY'] = ''
+            state['missing_key'] = True
             before = len(calls)
             missing = subprocess.run(['node', str(root / 'dist/index.js')], cwd=work, env=env,
                                      capture_output=True, text=True, timeout=40)
@@ -150,7 +168,7 @@ def main():
             assert not any('/v1/' in path for _, path, _ in calls[before:])
             # Wrong key: a single error status, job remains green after publishing.
             env['INPUT_API_KEY'] = 'wrong-key'
-            state.update(wrong_key=True, expected_state='error')
+            state.update(wrong_key=True, expected_state='error', missing_key=False)
             wrong = subprocess.run(['node', str(root / 'dist/index.js')], cwd=work, env=env,
                                    capture_output=True, text=True, timeout=40)
             assert wrong.returncode == 0, wrong.stdout + wrong.stderr
@@ -224,6 +242,24 @@ def main():
             assert bad.returncode == 0, bad.stdout + bad.stderr
             assert 'SARIF was not written' in bad.stdout
             assert not (work.parent / 'escape.sarif').exists()
+            # TRUS-2689: with id-token permission the built Action fetches the OIDC
+            # token for the trustmodel-review audience and sends it as a header on
+            # the review request only; a gateway that cannot score keeps the
+            # generic comment, and the token never reaches the log.
+            env.pop('INPUT_SARIF_FILE')
+            env['ACTIONS_ID_TOKEN_REQUEST_URL'] = origin + '/oidc?api-version=2.0'
+            env['ACTIONS_ID_TOKEN_REQUEST_TOKEN'] = 'oidc-request-fixture-only'
+            state.update(scored=False, oidc=True)
+            before = len(calls)
+            proven = subprocess.run(['node', str(root / 'dist/index.js')], cwd=work, env=env,
+                                    capture_output=True, text=True, timeout=40)
+            assert proven.returncode == 0, proven.stdout + proven.stderr
+            assert 'Sending GitHub OIDC proof of this repository.' in proven.stdout
+            assert any(path.startswith('/oidc') for _, path, _ in calls[before:])
+            assert any(path == '/v1/pr-trust/review/' for _, path, _ in calls[before:])
+            logged = [line for line in (proven.stdout + proven.stderr).splitlines() if not line.startswith('::add-mask::')]
+            assert not any(oidc_token in line for line in logged)
+            print('PASS: with id-token permission the OIDC proof is sent as a header only, never in the body or log.')
             print('PASS: SARIF is opt-in, written only for a scored review, path-confined, and never changes the result.')
             print('PASS: built Action matrix: AI/no key/wrong key/non-AI skip; no false passed or duplicate failed job.')
             print('PASS: advisory default publishes a labelled non-blocking status; passed stays false.')
