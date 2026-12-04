@@ -1,4 +1,4 @@
-# Unreleased — repositories verified by GitHub, no manual setup (TRUS-2689)
+# v1.4.0 — repositories verified by GitHub, no manual setup (TRUS-2689)
 
 - With `permissions: id-token: write`, the Action sends GitHub's signed OIDC token
   (audience `trustmodel-review`) in an `X-GitHub-OIDC-Token` header. It proves the
@@ -11,7 +11,7 @@
   not installed, verification unavailable. Gate unchanged: never a pass.
 - A gateway that does not check the token behaves exactly as before.
 
-# Unreleased — the PR says when a payment method is required (TRUS-2635)
+## Also in v1.4.0: the PR says when a payment method is required (TRUS-2635)
 
 - A 402 `per_agent_payment_required` from the gateway (an org on the per-agent
   plan whose trial ended without a card, or whose payment failed) now reads
