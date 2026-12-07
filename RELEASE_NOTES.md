@@ -1,3 +1,20 @@
+# v1.4.1 — a PR can't change its own review settings (security)
+
+- `.trustmodel.yml` is now read from the PR's base commit (the branch it merges
+  into), not from the PR's own checkout. Before, a PR could add
+  `eval.mode: advisory`, a lower `threshold` or a `detect` list that matches
+  nothing, and turn its own enforce-mode review green.
+- A change to `.trustmodel.yml` takes effect from the first PR after it is
+  merged. A PR that changes the file gets a notice saying its settings apply
+  after merge.
+- Fails closed: if the base commit is not in the clone (checkout without
+  `fetch-depth: 0`) the run reports an error, never the PR's copy. Use
+  `fetch-depth: 0`, as every example already does.
+- Unchanged: workflow inputs (`mode`, `threshold`, `detect`) still win over the
+  file, and the default is still advisory.
+- Enforce teams: protect the workflow file with CODEOWNERS and "Require review
+  from Code Owners" (see README).
+
 # v1.4.0 — repositories verified by GitHub, no manual setup (TRUS-2689)
 
 - With `permissions: id-token: write`, the Action sends GitHub's signed OIDC token
