@@ -36,10 +36,14 @@ export async function run(): Promise<void> {
     if (input && !/^[0-9]+$/.test(input)) throw new Error('Invalid threshold.');
     const cfg = await readTrustmodelConfig({ apiKey, threshold: input ? Number(input) : undefined,
       framework: core.getInput('framework') || undefined, detectPatterns: core.getInput('detect').split(',').map(s => s.trim()).filter(Boolean),
-      baseUrl: core.getInput('base_url') || 'https://api.trustmodel.ai', mode: core.getInput('mode') || undefined });
+      baseUrl: core.getInput('base_url') || 'https://api.trustmodel.ai', mode: core.getInput('mode') || undefined,
+      baseSha: pr.base.sha });
     mode = cfg.mode;
     threshold = cfg.threshold;
     core.info(`Trust Review mode: ${mode}.`);
+    if (cfg.prConfigIgnored) {
+      core.notice('This PR changes .trustmodel.yml. Its settings take effect after it is merged; this run uses the base branch settings.');
+    }
     const detected = await detectAiChangeSet({ baseSha: pr.base.sha, headSha: pr.head.sha, patterns: cfg.detectPatterns });
     changedFiles = [...detected.pathMatched, ...detected.importMatched];
     core.info(`Detected ${detected.pathMatched.length} AI file path(s) and ${detected.importMatched.length} file(s) importing an AI SDK. `

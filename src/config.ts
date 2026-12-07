@@ -1,5 +1,9 @@
+import { execFileSync } from 'child_process';
 import { readFileSync, existsSync } from 'fs';
 import * as yaml from 'js-yaml';
+
+const CONFIG_PATH = '.trustmodel.yml';
+const MAX_CONFIG_BYTES = 65536;
 
 export type ReviewMode = 'advisory' | 'enforce';
 export const REVIEW_MODES: readonly ReviewMode[] = ['advisory', 'enforce'];
@@ -13,13 +17,40 @@ export interface Config {
   framework?: string;
   detectPatterns: string[];
   baseUrl: string;
+  // True when the PR's own .trustmodel.yml differs from the base branch's and
+  // was therefore not applied to this run.
+  prConfigIgnored?: boolean;
 }
 
-export async function readTrustmodelConfig(overrides: Omit<Config, 'threshold' | 'mode'> & { threshold?: number; mode?: string }): Promise<Config> {
+// .trustmodel.yml as it is at the PR's base commit, or undefined when the base
+// has none. Throws when the base commit is not in the clone (shallow checkout)
+// or the path is not a readable file: the caller fails closed, never falling
+// back to the PR's own copy.
+function readConfigAtBase(baseSha: string): string | undefined {
+  if (!/^[0-9a-f]{40}$/i.test(baseSha)) throw new Error('Invalid base commit.');
+  execFileSync('git', ['cat-file', '-e', `${baseSha}^{commit}`], { stdio: 'ignore' });
+  const check = execFileSync('git', ['cat-file', '--batch-check'],
+                             { input: `${baseSha}:${CONFIG_PATH}\n`, encoding: 'utf8' }).trim();
+  if (check.endsWith(' missing')) return undefined;
+  const m = /^[0-9a-f]{40,64} blob (\d+)$/.exec(check);
+  if (!m) throw new Error('Invalid Trust Review configuration.');
+  if (Number(m[1]) > MAX_CONFIG_BYTES) throw new Error('Trust Review configuration is too large.');
+  return execFileSync('git', ['cat-file', 'blob', `${baseSha}:${CONFIG_PATH}`],
+                      { encoding: 'utf8', maxBuffer: MAX_CONFIG_BYTES + 1 });
+}
+
+// Security: settings come from the PR's base commit, never from the PR's own
+// checkout. Otherwise a PR could add `eval.mode: advisory`, a lower threshold or
+// a `detect` list that matches nothing, and pass its own enforce gate. A change
+// to .trustmodel.yml applies from the first PR after it is merged.
+export async function readTrustmodelConfig(overrides: Omit<Config, 'threshold' | 'mode' | 'prConfigIgnored'> & { threshold?: number; mode?: string; baseSha: string }): Promise<Config> {
+  const { baseSha, ...rest } = overrides;
   let doc: { detect?: unknown; eval?: { threshold?: unknown; framework?: unknown; mode?: unknown } } = {};
-  if (existsSync('.trustmodel.yml')) {
-    const raw = readFileSync('.trustmodel.yml', 'utf8');
-    if (Buffer.byteLength(raw) > 65536) throw new Error('Trust Review configuration is too large.');
+  const raw = readConfigAtBase(baseSha);
+  let prCopy: string | undefined;
+  try { prCopy = existsSync(CONFIG_PATH) ? readFileSync(CONFIG_PATH, 'utf8') : undefined; } catch { prCopy = undefined; }
+  const prConfigIgnored = prCopy !== raw;
+  if (raw !== undefined) {
     const parsed = yaml.load(raw);
     if (parsed !== undefined && (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))) {
       throw new Error('Invalid Trust Review configuration.');
@@ -47,5 +78,5 @@ export async function readTrustmodelConfig(overrides: Omit<Config, 'threshold' |
   }
   const framework = overrides.framework || doc.eval?.framework;
   if (framework !== undefined && (typeof framework !== 'string' || framework.length > 64)) throw new Error('Invalid framework.');
-  return { ...overrides, baseUrl: base.origin, threshold, framework, detectPatterns, mode: mode as ReviewMode };
+  return { ...rest, baseUrl: base.origin, threshold, framework, detectPatterns, mode: mode as ReviewMode, prConfigIgnored };
 }

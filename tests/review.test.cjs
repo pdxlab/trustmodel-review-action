@@ -201,11 +201,85 @@ test('import-matched paths are sent only when present, as paths (TRUS-2642)', as
   assert.ok(!('import_matched_files' in body));
 });
 
+// A throwaway repo whose base commit holds `baseConfig` as .trustmodel.yml
+// (none when undefined). `pr(content)` commits a PR change to the file
+// (undefined deletes it) and leaves it checked out, like actions/checkout.
+async function withConfigRepo(baseConfig, fn) {
+  const old=process.cwd(); const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tr-config-'));
+  const git=(...args)=>execFileSync('git',args,{cwd:dir,encoding:'utf8'}).trim();
+  try {
+    git('init','-q');git('config','user.name','Test');git('config','user.email','test@example.invalid');
+    fs.writeFileSync(path.join(dir,'README.md'),'base\n');
+    if (baseConfig !== undefined) fs.writeFileSync(path.join(dir,'.trustmodel.yml'),baseConfig);
+    git('add','-A');git('commit','-qm','base');const base=git('rev-parse','HEAD');
+    const pr=(content)=>{
+      const file=path.join(dir,'.trustmodel.yml');
+      if (content === undefined) fs.rmSync(file,{force:true}); else fs.writeFileSync(file,content);
+      git('add','-A');git('commit','-qm','pr','--allow-empty');
+    };
+    process.chdir(dir);
+    await fn({ base, pr });
+  } finally { process.chdir(old); fs.rmSync(dir,{recursive:true,force:true}); }
+}
+
 test('config rejects unsafe API origins and invalid thresholds', async()=>{
-  for(const baseUrl of ['http://remote.example','https://token@remote.example','https://remote.example/api/']) {
-    await assert.rejects(readTrustmodelConfig({...cfg,baseUrl}));
-  }
-  await assert.rejects(readTrustmodelConfig({...cfg,threshold:0}));
+  await withConfigRepo(undefined, async ({ base }) => {
+    for(const baseUrl of ['http://remote.example','https://token@remote.example','https://remote.example/api/']) {
+      await assert.rejects(readTrustmodelConfig({...cfg,baseUrl,baseSha:base}), /base_url/);
+    }
+    await assert.rejects(readTrustmodelConfig({...cfg,threshold:0,baseSha:base}), /threshold/);
+  });
+});
+
+// ---- A PR cannot loosen its own gate through .trustmodel.yml ----
+test('a PR switching .trustmodel.yml to advisory is still reviewed in enforce mode', async () => {
+  await withConfigRepo('eval:\n  mode: enforce\n', async ({ base, pr }) => {
+    pr('eval:\n  mode: advisory\n');
+    const c = await readTrustmodelConfig({...cfg,threshold:undefined,baseSha:base});
+    assert.equal(c.mode,'enforce');
+    assert.equal(c.prConfigIgnored,true);
+  });
+});
+test('a PR narrowing detect or lowering the threshold in .trustmodel.yml does not apply to itself', async () => {
+  await withConfigRepo('eval:\n  mode: enforce\n  threshold: 80\n', async ({ base, pr }) => {
+    pr('detect:\n  - nothing-matches/**\neval:\n  mode: enforce\n  threshold: 1\n');
+    const c = await readTrustmodelConfig({...cfg,threshold:undefined,baseSha:base});
+    assert.deepEqual(c.detectPatterns,[]);
+    assert.equal(c.threshold,80);
+  });
+});
+test('deleting .trustmodel.yml in the PR keeps the base settings', async () => {
+  await withConfigRepo('eval:\n  mode: enforce\n', async ({ base, pr }) => {
+    pr(undefined);
+    assert.equal((await readTrustmodelConfig({...cfg,threshold:undefined,baseSha:base})).mode,'enforce');
+  });
+});
+test('a PR that adds .trustmodel.yml gets the defaults until it is merged', async () => {
+  await withConfigRepo(undefined, async ({ base, pr }) => {
+    pr('eval:\n  mode: enforce\n  threshold: 90\n');
+    const c = await readTrustmodelConfig({...cfg,threshold:undefined,baseSha:base});
+    assert.equal(c.mode,'advisory'); assert.equal(c.threshold,65); assert.equal(c.prConfigIgnored,true);
+  });
+});
+test('base branch .trustmodel.yml applies when the PR does not change it', async () => {
+  await withConfigRepo('detect:\n  - src/ai/**\neval:\n  mode: enforce\n  threshold: 75\n  framework: eu-ai-act\n', async ({ base, pr }) => {
+    pr('detect:\n  - src/ai/**\neval:\n  mode: enforce\n  threshold: 75\n  framework: eu-ai-act\n');
+    const c = await readTrustmodelConfig({...cfg,threshold:undefined,baseSha:base});
+    assert.equal(c.mode,'enforce'); assert.equal(c.threshold,75); assert.equal(c.framework,'eu-ai-act');
+    assert.deepEqual(c.detectPatterns,['src/ai/**']); assert.equal(c.prConfigIgnored,false);
+  });
+});
+test('a base commit missing from the clone fails closed instead of reading the PR copy', async () => {
+  await withConfigRepo('eval:\n  mode: enforce\n', async () => {
+    fs.writeFileSync('.trustmodel.yml','eval:\n  mode: advisory\n');
+    await assert.rejects(readTrustmodelConfig({...cfg,baseSha:'c'.repeat(40)}));
+    await assert.rejects(readTrustmodelConfig({...cfg,baseSha:'HEAD;echo unsafe'}), /Invalid base commit/);
+  });
+});
+test('an oversized base .trustmodel.yml is rejected', async () => {
+  await withConfigRepo('#'.repeat(65537), async ({ base }) => {
+    await assert.rejects(readTrustmodelConfig({...cfg,baseSha:base}), /too large/);
+  });
 });
 
 test('website scan requires an explicit public domain, never guesses from a repository', () => {
@@ -321,17 +395,17 @@ test('publishing without a mode stays enforce (no silent behaviour change for ca
   assert.equal(kit.calls[0][1].state,'failure');
 });
 test('mode resolves input, then .trustmodel.yml, then advisory; bad values are rejected', async () => {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tr-mode-')); const cwd=process.cwd();
-  try {
-    process.chdir(dir);
-    assert.equal((await readTrustmodelConfig({...cfg})).mode,'advisory');
-    fs.writeFileSync('.trustmodel.yml','eval:\n  mode: enforce\n');
-    assert.equal((await readTrustmodelConfig({...cfg})).mode,'enforce');
-    assert.equal((await readTrustmodelConfig({...cfg,mode:'advisory'})).mode,'advisory');
-    await assert.rejects(readTrustmodelConfig({...cfg,mode:'block'}));
-    fs.writeFileSync('.trustmodel.yml','eval:\n  mode: true\n');
-    await assert.rejects(readTrustmodelConfig({...cfg}));
-  } finally { process.chdir(cwd); fs.rmSync(dir,{recursive:true,force:true}); }
+  await withConfigRepo(undefined, async ({ base }) => {
+    assert.equal((await readTrustmodelConfig({...cfg,baseSha:base})).mode,'advisory');
+  });
+  await withConfigRepo('eval:\n  mode: enforce\n', async ({ base }) => {
+    assert.equal((await readTrustmodelConfig({...cfg,baseSha:base})).mode,'enforce');
+    assert.equal((await readTrustmodelConfig({...cfg,mode:'advisory',baseSha:base})).mode,'advisory');
+    await assert.rejects(readTrustmodelConfig({...cfg,mode:'block',baseSha:base}));
+  });
+  await withConfigRepo('eval:\n  mode: true\n', async ({ base }) => {
+    await assert.rejects(readTrustmodelConfig({...cfg,baseSha:base}));
+  });
 });
 
 // ---- TRUS-2605: gateway says no AI files changed -> same as the Action's own skip ----
