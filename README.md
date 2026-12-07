@@ -342,6 +342,10 @@ eval:
   framework: eu-ai-act
 ```
 
+`.trustmodel.yml` is read from the PR's **base branch**, not from the PR itself, so a PR cannot loosen its own review (for example by switching to advisory or narrowing `detect`). A change to the file takes effect from the first PR after it is merged.
+
+If you gate merges with `mode: enforce`, also protect `.github/workflows/` and `.trustmodel.yml` with a `CODEOWNERS` entry and **Require review from Code Owners**: GitHub runs a `pull_request` workflow from the PR's own copy, so changes to the workflow's inputs should need approval too.
+
 ---
 
 ## Inputs
