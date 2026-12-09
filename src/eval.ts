@@ -15,6 +15,11 @@ export interface EvalResult {
   // and its per-dimension scores (dimension_variance), used for SARIF output.
   threshold?: number;
   dimensions?: DimensionScore[];
+  // TRUS-2710: why each dimension scored as it did (judge reasons with file and
+  // lines) and how much of the change the judges saw. Display only, never a gate
+  // input. Server-supplied text: comment.ts escapes it before rendering.
+  findings?: Record<string, Finding[]>;
+  coverage?: Coverage;
   // Why nothing was scored, when the Action knows. Chosen only from status
   // codes and reason codes, never from server text (see comment.ts).
   reason?: NotRunReason;
@@ -44,6 +49,11 @@ export async function requestOidcToken(getIDToken: (aud: string) => Promise<stri
   }
 }
 export interface DimensionScore { name: string; score: number; ciHigh: number | null }
+export interface Finding { path: string; lineStart: number | null; lineEnd: number | null; score: number; reasons: string[] }
+export interface Coverage {
+  changedLines: number | null; changedLinesSent: number | null;
+  filesNotSent: string[]; filesNotRead: Record<string, string>; comparedAgainst: string | null;
+}
 const isScore = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
 // Extra detail, never a gate input: a malformed entry is dropped, never an error.
 export function parseDimensions(raw: unknown): DimensionScore[] {
@@ -56,6 +66,46 @@ export function parseDimensions(raw: unknown): DimensionScore[] {
       return { name, score: score as number, ciHigh: isScore(ciHigh) ? ciHigh : null };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+const DIMENSION_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+const lineNo = (v: unknown): number | null => Number.isInteger(v) && (v as number) >= 0 ? v as number : null;
+const text = (v: unknown, max: number): string | null => typeof v === 'string' && v.trim() ? v.slice(0, max) : null;
+// Bounded and type-checked; anything malformed is dropped, never an error.
+export function parseFindings(raw: unknown): Record<string, Finding[]> {
+  if (!isRecord(raw)) return {};
+  const out: Record<string, Finding[]> = {};
+  for (const [name, items] of Object.entries(raw).slice(0, 20)) {
+    if (!DIMENSION_NAME.test(name) || !Array.isArray(items)) continue;
+    const rows: Finding[] = [];
+    for (const item of items.slice(0, 25)) {
+      if (!isRecord(item) || !isScore(item.score)) continue;
+      const path = text(item.path, 512);
+      if (!path) continue;
+      const reasons = Array.isArray(item.reasons)
+        ? item.reasons.slice(0, 10).map(r => text(r, 500)).filter((r): r is string => r !== null) : [];
+      rows.push({ path, lineStart: lineNo(item.line_start), lineEnd: lineNo(item.line_end), score: item.score, reasons });
+    }
+    if (rows.length) out[name] = rows.sort((a, b) => a.score - b.score);
+  }
+  return out;
+}
+export function parseCoverage(raw: unknown): Coverage | undefined {
+  if (!isRecord(raw)) return undefined;
+  const count = (v: unknown) => Number.isInteger(v) && (v as number) >= 0 ? v as number : null;
+  const notRead: Record<string, string> = {};
+  if (isRecord(raw.files_not_read)) {
+    for (const [path, why] of Object.entries(raw.files_not_read).slice(0, 50)) {
+      if (typeof why === 'string' && ['missing', 'too_large', 'not_text'].includes(why)) notRead[path.slice(0, 512)] = why;
+    }
+  }
+  return {
+    changedLines: count(raw.changed_lines), changedLinesSent: count(raw.changed_lines_sent),
+    filesNotSent: Array.isArray(raw.files_not_sent)
+      ? raw.files_not_sent.slice(0, 50).map(p => text(p, 512)).filter((p): p is string => p !== null) : [],
+    filesNotRead: notRead,
+    comparedAgainst: raw.compared_against === 'merge_base' || raw.compared_against === 'base_tip' ? raw.compared_against : null,
+  };
 }
 export const unavailable = (message = 'PR diff evaluation is not available. No code was evaluated.'): EvalResult => ({
   status: 'not_available', passed: false, prDiffEvaluated: false, trustScore: null, grade: null, message,
@@ -124,6 +174,8 @@ export function parseResult(data: unknown): EvalResult {
     ...(d.pr_diff_evaluated ? {
       threshold: Number.isInteger(d.threshold) && (d.threshold as number) >= 1 && (d.threshold as number) <= 100 ? d.threshold as number : undefined,
       dimensions: parseDimensions(d.dimension_variance),
+      findings: parseFindings(d.findings),
+      coverage: parseCoverage(d.coverage),
     } : {}),
   };
 }
