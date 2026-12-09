@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { EvalResult, NotRunReason, verifiedPass, commitState } from './eval';
+import { EvalResult, NotRunReason, Finding, verifiedPass, commitState } from './eval';
 import { ReviewMode } from './config';
 import { WebsiteResult, websiteComment } from './website';
 export const MARKER = '<!-- trustmodel-trust-review -->';
@@ -82,6 +82,76 @@ const NOT_RUN: Record<NotRunReason, { title: string; what: string; next: string;
   },
 };
 
+// TRUS-2710: judge reasons and file paths come from the server and can echo PR
+// content, including deliberate injection. Before they reach the comment:
+// control, line-separator and bidi characters go, whitespace collapses, the
+// text is cut, and every character that Markdown or GitHub could turn into
+// formatting, HTML or a table cell boundary becomes an HTML entity.
+// Entities alone do not stop GitHub's mentions, issue references and URL
+// autolinks (those run on the decoded text), so a zero-width space is put
+// after "@" and "#", inside "://" and after "www" first.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]+/g;
+const MARKUP_CHARS = /[&<>"'`*_[\]()!#@~|\\{}+\-.:=^$%/]/g;
+export function escapeText(raw: string, max = 300): string {
+  const flat = raw.replace(UNSAFE_CHARS, ' ').replace(/\s+/g, ' ').trim();
+  const cut = flat.length > max ? `${flat.slice(0, max)}…` : flat;
+  const inert = cut.replace(/[@#]/g, c => `${c}\u200b`).replace(/:\/\//g, ':\u200b//').replace(/\bwww/gi, w => `${w}\u200b`);
+  return inert.replace(MARKUP_CHARS, c => `&#${c.charCodeAt(0)};`);
+}
+
+const NOT_READ_WHY: Record<string, string> = { too_large: 'too large', not_text: 'not text', missing: 'not found' };
+const MAX_LISTED_FILES = 10;
+
+function where(f: Finding): string {
+  const lines = f.lineStart === null ? '' : f.lineEnd !== null && f.lineEnd !== f.lineStart
+    ? ` lines ${f.lineStart}–${f.lineEnd}` : ` line ${f.lineStart}`;
+  return `${escapeText(f.path, 120)}${lines}`;
+}
+
+function listFiles(paths: string[]): string {
+  const shown = paths.slice(0, MAX_LISTED_FILES).map(p => escapeText(p, 120)).join(', ');
+  return paths.length > MAX_LISTED_FILES ? `${shown} and ${paths.length - MAX_LISTED_FILES} more` : shown;
+}
+
+// Why the score is what it is, and how much of the change the judges saw.
+// Empty when the server sent neither (older gateways), so the comment is unchanged.
+export function evidenceSection(result: EvalResult): string[] {
+  const findings = result.findings ?? {};
+  const scores = new Map((result.dimensions ?? []).map(d => [d.name, d.score]));
+  const names = [...new Set([...Object.keys(findings), ...scores.keys()])]
+    .filter(name => findings[name]?.length)
+    .map(name => ({ name, score: scores.get(name) ?? findings[name][0].score }))
+    .sort((a, b) => a.score - b.score || a.name.localeCompare(b.name));
+  const out: string[] = [];
+  if (names.length) {
+    out.push('', '### Why this score', '', '| Dimension | Score | Lowest-scoring change | Judge\'s reason |', '|---|---|---|---|');
+    for (const { name, score } of names) {
+      const worst = findings[name][0];
+      const label = escapeText(name.charAt(0).toUpperCase() + name.slice(1).replace(/_/g, ' '), 40);
+      const reason = worst.reasons.length ? escapeText(worst.reasons[0]) : '—';
+      out.push(`| ${label} | ${Math.round(score)} | ${where(worst)} | ${reason} |`);
+    }
+  }
+  const cov = result.coverage;
+  if (cov) {
+    const notes: string[] = [];
+    if (cov.changedLines !== null && cov.changedLinesSent !== null && cov.changedLinesSent < cov.changedLines) {
+      notes.push(`**Partly reviewed:** the judges saw ${cov.changedLinesSent} of ${cov.changedLines} changed lines in AI files.`);
+    }
+    if (cov.filesNotSent.length) notes.push(`Changed but not sent to the judges (review limit): ${listFiles(cov.filesNotSent)}.`);
+    const notRead = Object.entries(cov.filesNotRead).filter(([, why]) => why !== 'missing');
+    if (notRead.length) {
+      const shown = notRead.slice(0, MAX_LISTED_FILES).map(([p, why]) => `${escapeText(p, 120)} (${NOT_READ_WHY[why]})`).join(', ');
+      notes.push(`Not reviewed: ${shown}${notRead.length > MAX_LISTED_FILES ? ` and ${notRead.length - MAX_LISTED_FILES} more` : ''}.`);
+    }
+    if (cov.comparedAgainst === 'base_tip') {
+      notes.push('Compared with the latest base-branch commit because GitHub could not find where this PR branched; newer base-branch changes may show as part of this PR.');
+    }
+    if (notes.length) out.push('', ...notes);
+  }
+  return out;
+}
+
 function prComment(result: EvalResult, mode: ReviewMode): string {
   const advisory = mode === 'advisory' && !verifiedPass(result) ? ['', ADVISORY_NOTE] : [];
   const notRun = !result.prDiffEvaluated && result.reason ? NOT_RUN[result.reason] : undefined;
@@ -99,6 +169,7 @@ function prComment(result: EvalResult, mode: ReviewMode): string {
   ].join('\n');
   return [MARKER, `## Trust Review — ${verifiedPass(result) ? 'passed' : 'not passed'}`, '',
           `PR diff evaluated: yes. Score: ${result.trustScore ?? 'unscored'}/100.`,
+          ...evidenceSection(result),
           result.reportUrl ? `[Report](${result.reportUrl})` : '', ...advisory].join('\n');
 }
 
