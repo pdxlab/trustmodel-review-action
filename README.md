@@ -1,14 +1,112 @@
-# TrustModel Review (TR) Action
+# TrustModel — Agent Trust Stack
 
 [![GitHub Marketplace](https://img.shields.io/badge/GitHub%20Marketplace-Trust%20Review%20Action-blue?logo=github)](https://github.com/marketplace/actions/trustmodel-review)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://opensource.org/licenses/MIT)
 [![Version](https://img.shields.io/github/v/release/pdxlab/trustmodel-review-action)](https://github.com/pdxlab/trustmodel-review-action/releases)
 
-The missing CI gate for AI code changes. Automatically evaluates every PR that touches prompts, agents, evals, or model config against **5 build-time trust dimensions** — safety, fairness, accuracy, privacy, compliance — and blocks the merge if the score drops below your threshold.
+**Three things every AI agent needs. All free. All open standards.**
 
-> **TR is a build-time signal, not a full evaluation.** It scores 5 of 10 trust dimensions from your PR diff before code ships. For the remaining 5 dimensions, a full compliance report, remediation roadmap, or AgentCert, see [Going beyond TR](#going-beyond-tr--deeper-evaluation-for-your-agents) below.
+| Step | What | Time |
+|---|---|---|
+| [**1 — ANS Identity**](#step-1--ans-identity) | Register your agent · get `ans://your-org/your-agent` backed by DNS | 30 sec |
+| [**2 — TrustScore + Cert**](#step-2--trustscore--cert) | Score + cert issued on every GitHub PR · no config | 2 min |
+| [**3 — Gateway Verifier**](#step-3--gateway-verifier) | TAG proxy · one `docker run` in front of any MCP server | 5 min |
+
+Built on open standards: DNS · X.509/RFC5280 · JWT. No proprietary lock-in.
 
 ---
+
+## Step 1 — ANS Identity
+
+Register your agent in the open [Linux Foundation / GoDaddy Agent Name Service](https://github.com/agentnameservice/agent-trust-discovery).
+Gets you a verifiable agent identity: `ans://your-org/your-agent`.
+
+```bash
+# get a free API key at trustmodel.ai/developers, then:
+curl -X POST https://api.trustmodel.ai/v1/ans/register \
+  -H "Authorization: Bearer tm-your-key" \
+  -H "Content-Type: application/json" \
+  -d '{"ans_name":"my-agent","owner_org":"acme","owner_email":"ai@acme.com"}'
+
+# → {"ans_id":"ans://acme/my-agent","tier":"DV","status":"pending_verification"}
+```
+
+Verify ownership in one more call (DNS TXT or email) to earn the DV assurance tier.
+Full registry + API: **[github.com/pdxlab/ans-registry](https://github.com/pdxlab/ans-registry)**
+
+---
+
+## Step 2 — TrustScore + Cert
+
+Install the **[TrustModel Review GitHub App](https://github.com/apps/trustmodel-review)** and add this workflow. TR scores every AI-related PR across 5 trust dimensions and posts the result as a PR comment and commit status.
+
+```yaml
+# .github/workflows/trust-review.yml
+name: Trust Review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  pull-requests: write
+  statuses: write
+  id-token: write
+jobs:
+  trust-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pdxlab/trustmodel-review-action@v1
+        with:
+          api_key: ${{ secrets.TRUSTMODEL_API_KEY }}
+```
+
+Get a free API key at **[trustmodel.ai/developers](https://trustmodel.ai/developers)**.
+Advisory by default — posts the score, never blocks a merge until you opt in.
+
+---
+
+## Step 3 — Gateway Verifier
+
+The TAG MCP Trust Proxy sits in front of any MCP server. It verifies every connecting agent's ANS identity + TrustScore inbound. Shadow mode by default: logs everything, blocks nothing until you flip one env var.
+
+```bash
+docker run -p 8081:8081 \
+  -e MCP_PROXY_UPSTREAM=http://your-mcp-server:9000/mcp \
+  ghcr.io/pdxlab/agentcert-tag/mcp-trust-proxy:0.2.0
+# point your MCP client at localhost:8081 instead
+```
+
+You'll see:
+```
+[TAG] mode=shadow  agent=ans://acme/my-agent  status=VERIFIED  score=84  tier=Trusted
+```
+
+Full proxy + Kong plugin: **[github.com/pdxlab/agentcert-tag](https://github.com/pdxlab/agentcert-tag)**
+
+---
+
+## How they fit together
+
+```
+Your agent  ──ANS ID──▶  verified identity
+     │
+     └──TR Action──▶  TrustScore on every PR
+                           │
+                           └──TAG proxy──▶  verified at every gateway
+```
+
+ANS gives the name. TR scores it. TAG checks the score at the gateway — in real time, on every request.
+
+---
+
+*The Trust Review Action (below) is step 2 of this stack. It runs at CI/CD time and is the fastest on-ramp for any team already using GitHub Actions.*
+
+---
+
+## Trust Review (TR) Action — CI/CD gate for AI code
 
 ## Install in 3 steps
 
