@@ -1,6 +1,6 @@
 {
   "name": "trustmodel-review-action",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Metadata-only Trust Review preview. Fails closed until PR diff evaluation is available.",
   "private": true,
   "main": "dist/index.js",
