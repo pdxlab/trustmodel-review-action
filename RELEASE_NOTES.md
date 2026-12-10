@@ -1,3 +1,21 @@
+# v1.4.2 — see why each dimension got its score (TRUS-2710)
+
+- The PR comment now has a **Why this score** table. For each dimension it
+  shows the lowest-scoring change (file and lines) and the judge's reason.
+- Coverage notes say when the review was partial: how many of the changed lines
+  in AI files the judges saw, which files were not sent (review limit) or not
+  read (too large, not text), and when the diff was compared with the latest
+  base-branch commit because GitHub could not find where the PR branched.
+- Display only, never a gate input. Missing or malformed detail from the server
+  is dropped, never an error. A gateway that does not send it behaves exactly
+  as v1.4.1.
+- Judge text is escaped before it is shown: no Markdown or HTML from the
+  server, and no @-mentions or #-links.
+- Server side, no Action change needed: TrustModel now scores the lines the PR
+  changed, not the start of each file, and Compliance is a scored dimension (it
+  takes Transparency's 15% weight). Scores on existing PRs may move. A partly
+  reviewed PR is scored on what was sent; it is not blocked for being partial.
+
 # v1.4.1 — a PR can't change its own review settings (security)
 
 - `.trustmodel.yml` is now read from the PR's base commit (the branch it merges
