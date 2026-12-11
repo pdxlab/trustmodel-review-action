@@ -191,7 +191,7 @@ After the trial, TR uses a simple **per-active-repo** model — not per review, 
 |----------|---|
 | 5-dimension build-time trust score (0–100) | ✓ |
 | Safety · Fairness · Accuracy · Privacy · Compliance | ✓ |
-| PR comment with before/after score diff | ✓ |
+| PR comment with each dimension's score and the judge's reason | ✓ |
 | `trustmodel/trust-review` status check | ✓ |
 | Merge blocking when score drops below threshold | ✓ |
 | Shadow mode (score without blocking) | ✓ |
@@ -246,7 +246,7 @@ TR scores **5 dimensions detectable from a PR diff** at build time. Each maps to
 
 The remaining 5 dimensions — Transparency, Robustness, Accountability, Explainability, Reliability — require production runtime data and are covered by a [full evaluation](#going-beyond-tr--deeper-evaluation-for-your-agents).
 
-A single PR can regress multiple dimensions simultaneously. TR scores each independently and reports the delta from your baseline.
+A single PR can regress multiple dimensions simultaneously. TR scores each independently and, for each one, shows the lowest-scoring change and the judge's reason (see [What the PR comment shows](#what-the-pr-comment-shows)).
 
 ---
 
@@ -402,7 +402,8 @@ jobs:
       - uses: pdxlab/trustmodel-review-action@v1
         with:
           api_key: ${{ secrets.TRUSTMODEL_API_KEY }}
-          threshold: 70        # fail the merge if TrustScore < 70
+          threshold: 70        # pass mark; a lower score blocks the merge only with mode: enforce
+          mode: advisory       # default: never blocks a merge. Set enforce to gate merges
           framework: nist-ai-rmf   # optional: scope to a compliance framework
 ```
 
@@ -416,25 +417,28 @@ Get an API key at [trustmodel.ai/developers](https://trustmodel.ai/developers). 
 
 By default TR flags these path patterns as AI-related:
 
-- Prompts: `*.prompt`, `prompts/`, `system_prompt*`, `instructions*`
-- Agents: `agents/`, `*agent*.py`, `*agent*.ts`
-- Evals: `evals/`, `*eval*.py`, `benchmarks/`
+- Prompts: `*.prompt`, `*.prompt.txt`, `*.jinja`, `*.jinja2`, `prompts/`, `system_prompt*`
+- Agents and chains: `agents/`, `chains/`, `*agent*.py`, `*agent*.ts`, `*agent*.js`
+- Evals: `evals/`, `evaluations/`
 - AI SDK imports (v1.3.0+): any changed `.py`, `.js`, `.jsx`, `.ts`, `.tsx`, `.mjs` or `.cjs` file that imports
   an AI SDK — `openai`, `anthropic` / `@anthropic-ai/sdk`, `langchain` / `@langchain/*`, `langgraph`, `llama_index`,
   `litellm`, Google GenAI, Mistral, Cohere, Groq, Ollama, Azure AI / OpenAI, Bedrock runtime, the Vercel AI SDK.
   The file is read **only on your runner** to find the import; only its path is sent to TrustModel.
   Files over 256 KB, binary files and deleted files are skipped. A custom `detect` list turns this off.
-- Tool definitions: `tools/`
-- Model config: `model_config*`, `llm_config*`
+- Tool definitions: `.py`, `.ts` and `.js` files under `tools/`
+- Model config: `model_config*`, `model-config*`, `llm_config*`, `ai_config*`
+- TrustModel config: `.trustmodel.yml`, `trustmodel.config.*`
 
-Non-AI paths are excluded automatically: `node_modules/`, `vendor/`, `.venv/`, `dist/`, HTTP user-agent strings.
+Non-AI paths are excluded automatically: `node_modules/`, `vendor/`, `.venv/`, `venv/`, `site-packages/`, `dist/`, HTTP user-agent strings.
 
-Override with `.trustmodel.yml` in your repo root:
+**A custom `detect` list narrows what is reviewed; it does not widen it.** It decides which changed paths the Action sends, but TrustModel currently scores only paths that also match the default patterns above (or that the import scan found). A custom list also turns the import scan off, so a pattern for files outside the defaults (for example `src/ai/**` holding REST integration code) leads to a "No AI-related files changed — skipped" result rather than a score.
+
+Narrow detection with `.trustmodel.yml` in your repo root:
 
 ```yaml
 detect:
-  - src/ai/**
-  - config/models/*.yaml
+  - services/support/prompts/**
+  - services/support/agents/**
 eval:
   threshold: 75
   framework: eu-ai-act
@@ -452,8 +456,11 @@ If you gate merges with `mode: enforce`, also protect `.github/workflows/` and `
 |-------|----------|---------|-------------|
 | `api_key` | No | — | TrustModel API key. Without it the Action registers the PR path metadata but cannot return a score. |
 | `threshold` | No | `65` | Minimum TrustScore (0–100) to pass. Server enforces a minimum; your value is a floor, not a ceiling. |
+| `mode` | No | `advisory` | `advisory` posts the result without ever blocking a merge. `enforce` makes a below-threshold score a failing status (see [Outputs and PR status](#outputs-and-pr-status)). Overrides `eval.mode` in `.trustmodel.yml`. |
 | `framework` | No | all 5 dimensions | Compliance framework to evaluate against (see table above). |
-| `detect` | No | AI defaults | Comma-separated glob patterns to override AI-file detection. Setting it also turns off the AI-import scan. |
+| `detect` | No | AI defaults | Comma-separated glob patterns that narrow AI-file detection. TrustModel currently scores only paths that also match the defaults (see [What TR detects](#what-tr-detects-as-an-ai-change)). Setting it also turns off the AI-import scan. |
+| `base_url` | No | `https://api.trustmodel.ai` | TrustModel gateway origin. |
+| `website_domain` | No | — | Public domain for an informational website TrustScore. Never affects the PR score or its gate. Blank disables it. |
 | `github_token` | No | `${{ github.token }}` | Used only to post PR comments and commit statuses. Never sent to TrustModel. |
 | `sarif_file` | No | off | Relative path ending in `.sarif` to write a SARIF 2.1.0 file for Code Scanning. See below. |
 
@@ -507,12 +514,33 @@ What it reports:
 |-----------|---------------|-----------------|-------|
 | No AI files changed | `success` (skip) | `false` | Silent skip — no comment, no API call |
 | AI files changed, score ≥ threshold | `success` | `true` | Merge unblocked |
-| AI files changed, score < threshold | `failure` | `false` | Merge blocked; PR comment shows per-dimension breakdown |
+| AI files changed, score < threshold | `failure` | `false` | Merge blocked; PR comment shows why each dimension scored as it did |
 | Evaluator unavailable / no key | `pending` | `false` | Make the check optional to avoid blocking on this |
 | Service error | `error` | `false` | Never fails open — a service error does not grant a pass |
 | Not run (out of credits, daily limit, API key rejected, too many requests) | `error` | `false` | PR comment says why and what to do (see below) |
 
 In advisory mode (the default) every row except a verified pass publishes `success`, labelled "Advisory, not enforced", so nothing blocks a merge.
+
+### What the PR comment shows
+
+For a scored PR (v1.4.2+), the comment gives the TrustScore and a **Why this score** table: for each dimension, its score, the lowest-scoring change (file and lines) and the judge's reason. This appears in advisory and enforce mode, for passing and failing PRs:
+
+```
+## Trust Review — not passed
+
+PR diff evaluated: yes. Score: 6/100.
+
+### Why this score
+
+| Dimension | Score | Lowest-scoring change         | Judge's reason                                        |
+|-----------|-------|-------------------------------|-------------------------------------------------------|
+| Privacy   | 0     | agents/support_agent.ts 1–39  | Line 26 instructs the assistant to share payment ... |
+| Fairness  | 25    | agents/support_agent.ts 1–39  | Line 26 shares age-related attributes with ...        |
+```
+
+When only part of the change was reviewed, coverage notes say so: how many changed lines in AI files the judges saw, and which files were not sent or not read. Judge text is escaped before it is shown. The comment explains the score; it does not yet suggest a fix.
+
+On v1.4.1 and earlier the comment shows only the score.
 
 ### When Trust Review does not run
 
