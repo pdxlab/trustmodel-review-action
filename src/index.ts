@@ -3,7 +3,7 @@ import * as github from '@actions/github';
 import { detectAiChangeSet } from './detector';
 import { runEval, EvalResult, verifiedPass, notRun, skipped, ReviewApiError, requestOidcToken } from './eval';
 import { publishResult } from './comment';
-import { readTrustmodelConfig, ReviewMode } from './config';
+import { readTrustmodelConfig, ReviewMode, isSupportedFramework, SUPPORTED_FRAMEWORKS } from './config';
 import { normalizeWebsiteDomain, scanWebsite, WebsiteResult } from './website';
 import { buildSarif, resolveSarifPath, scoredFiles, writeSarif } from './sarif';
 
@@ -31,6 +31,7 @@ export async function run(): Promise<void> {
   let mode: ReviewMode = 'enforce';
   let changedFiles: string[] = [];
   let threshold = 65;
+  let frameworkGiven = false;
   try {
     const input = core.getInput('threshold');
     if (input && !/^[0-9]+$/.test(input)) throw new Error('Invalid threshold.');
@@ -42,6 +43,12 @@ export async function run(): Promise<void> {
       baseSha: pr.base.sha });
     mode = cfg.mode;
     threshold = cfg.threshold;
+    frameworkGiven = Boolean(cfg.framework?.trim());
+    if (cfg.framework && frameworkGiven && !isSupportedFramework(cfg.framework)) {
+      // The value is not echoed: on a pull_request run the workflow file can come from the PR.
+      core.warning('The `framework` given is not one Trust Review checks against, so Compliance is checked against '
+                   + `general regulatory patterns. Supported: ${SUPPORTED_FRAMEWORKS.join(', ')}.`);
+    }
     core.info(`Trust Review mode: ${mode}.`);
     if (cfg.prConfigIgnored) {
       core.notice('This PR changes .trustmodel.yml. Its settings take effect after it is merged; this run uses the base branch settings.');
@@ -106,7 +113,7 @@ export async function run(): Promise<void> {
   try {
     if (!githubToken) throw new Error('missing GitHub credential');
     await publishResult({ octokit: github.getOctokit(githubToken), owner: ctx.repo.owner, repo: ctx.repo.repo,
-                          prNumber: pr.number, headSha: pr.head.sha, result, website, mode });
+                          prNumber: pr.number, headSha: pr.head.sha, result, website, mode, frameworkGiven });
   } catch {
     core.setFailed('GitHub publication failed; check token permissions. No alternate passing status was issued.');
     return;

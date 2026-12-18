@@ -370,7 +370,7 @@ The `framework` input tells the Compliance judge which standard to check the cha
 | ECOA / Fair Lending | `ecoa` | `ECOA_1974` | Demographic bias in credit AI |
 | FDA SaMD | `fda-samd` | `FDA_SaMD` | Software as a Medical Device |
 
-Omit `framework` and Compliance is checked against general regulatory patterns; the comment says so.
+Omit `framework`, or set one that is not in the table above, and Compliance is checked against general regulatory patterns; the comment says which of the two happened, and the run log lists the supported values.
 
 ### Jurisdiction and role
 

@@ -12,6 +12,16 @@ export const JURISDICTIONS: readonly string[] = ['EU', 'US', 'US-CA', 'US-NY'];
 export const PARTY_ROLES: readonly string[] = ['provider', 'deployer', 'controller', 'processor', 'covered_entity',
                                                'business_associate', 'debt_collector'];
 
+// TRUS-2790: the `framework` values Trust Review checks against. The same slugs as
+// aurora-metrics-v2 pr_diff/orchestrator.py FRAMEWORKS; any other value is
+// accepted here but scored against general regulatory patterns.
+export const SUPPORTED_FRAMEWORKS: readonly string[] = ['nist-ai-rmf', 'eu-ai-act', 'iso-42001', 'owasp-llm',
+                                                        'nyc-ll144', 'eeoc', 'ecoa', 'fda-samd'];
+
+export function isSupportedFramework(framework: string): boolean {
+  return SUPPORTED_FRAMEWORKS.includes(framework.trim().toLowerCase());
+}
+
 export type ReviewMode = 'advisory' | 'enforce';
 export const REVIEW_MODES: readonly ReviewMode[] = ['advisory', 'enforce'];
 
