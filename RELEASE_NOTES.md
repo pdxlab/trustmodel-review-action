@@ -3,6 +3,11 @@
 - The PR comment now says which law the Compliance score was checked against,
   for example `EU_AI_Act_2024`, or "general regulatory patterns" when no
   `framework` is set.
+- A `framework` Trust Review does not check against (for example `hipaa` or
+  `gdpr`) is checked against general regulatory patterns, and the comment now
+  says so instead of "no `framework` set". The run log warns and lists the
+  supported values: `nist-ai-rmf`, `eu-ai-act`, `iso-42001`, `owasp-llm`,
+  `nyc-ll144`, `eeoc`, `ecoa`, `fda-samd`.
 - New optional inputs `jurisdiction` (`EU`, `US`, `US-CA`, `US-NY`) and
   `party_role` (`provider`, `deployer`, `controller`, `processor`,
   `covered_entity`, `business_associate`, `debt_collector`), also readable as

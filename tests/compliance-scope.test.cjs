@@ -143,3 +143,27 @@ test('a value outside the lists stops the run with the allowed values', async ()
     await assert.rejects(readTrustmodelConfig({ ...cfg, baseSha: base }), /jurisdiction must be one of/);
   });
 });
+
+// TRUS-2790 F1 (review of #22): a framework was set but is not one Trust Review
+// checks against. The comment must not claim none was set, and must not echo it.
+test('a framework that was set but is not supported is not reported as "no framework set"', () => {
+  const r = scored({ compliance_scope: { ...SCOPE, frameworks: [], jurisdiction: 'US', party_role: 'covered_entity' } });
+  const line = compliance(buildComment(r, undefined, 'enforce', true));
+  assert.equal(line, '**Compliance:** checked against general regulatory patterns (the `framework` given is not one '
+    + 'Trust Review checks against). Jurisdiction: `US`. Role: covered entity. Assessed by TrustModel on 2026-12-18.');
+  assert.doesNotMatch(line, /no `framework` set|hipaa/i);
+});
+
+test('a known law still wins over frameworkGiven', () => {
+  const line = compliance(buildComment(scored({ compliance_scope: SCOPE }), undefined, 'enforce', true));
+  assert.match(line, /checked against EU AI Act \(`EU_AI_Act_2024`\)/);
+});
+
+test('the supported framework list matches the evaluator and ignores case and spaces', () => {
+  const { SUPPORTED_FRAMEWORKS, isSupportedFramework } = require('../dist_ts/config.js');
+  // aurora-metrics-v2 pr_diff/orchestrator.py FRAMEWORKS
+  assert.deepEqual([...SUPPORTED_FRAMEWORKS].sort(),
+    ['ecoa', 'eeoc', 'eu-ai-act', 'fda-samd', 'iso-42001', 'nist-ai-rmf', 'nyc-ll144', 'owasp-llm']);
+  assert.equal(isSupportedFramework(' EU-AI-Act '), true);
+  for (const f of ['hipaa', 'gdpr', 'eu-ai-act-high-risk', '']) assert.equal(isSupportedFramework(f), false, f);
+});

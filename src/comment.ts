@@ -155,12 +155,15 @@ export function evidenceSection(result: EvalResult): string[] {
 // TRUS-2790: which law, jurisdiction and role the Compliance score was checked
 // against. Built only from fixed names and allowlisted codes. Empty when the
 // server sent no scope, so the comment is unchanged for older gateways.
-export function complianceScopeLine(result: EvalResult): string[] {
+// `frameworkGiven`: the workflow or .trustmodel.yml set `framework`. Its value is
+// never echoed: on a pull_request run the workflow file can come from the PR.
+export function complianceScopeLine(result: EvalResult, frameworkGiven = false): string[] {
   const scope = result.complianceScope;
   if (!scope) return [];
   const laws = scope.frameworks.map(k => `${LAW_NAMES[k]} (\`${k}\`)`);
   const what = laws.length ? `checked against ${laws.join(', ')}`
     : scope.unnamedFrameworks ? 'checked against a framework this Action version cannot name; update the Action to see it'
+    : frameworkGiven ? 'checked against general regulatory patterns (the `framework` given is not one Trust Review checks against)'
     : 'checked against general regulatory patterns (no `framework` set)';
   const parts = [`**Compliance:** ${what}.`];
   if (scope.jurisdiction) parts.push(`Jurisdiction: \`${scope.jurisdiction}\`.`);
@@ -169,7 +172,7 @@ export function complianceScopeLine(result: EvalResult): string[] {
   return ['', parts.join(' ')];
 }
 
-function prComment(result: EvalResult, mode: ReviewMode): string {
+function prComment(result: EvalResult, mode: ReviewMode, frameworkGiven: boolean): string {
   const advisory = mode === 'advisory' && !verifiedPass(result) ? ['', ADVISORY_NOTE] : [];
   const notRun = !result.prDiffEvaluated && result.reason ? NOT_RUN[result.reason] : undefined;
   if (notRun) return [
@@ -186,13 +189,14 @@ function prComment(result: EvalResult, mode: ReviewMode): string {
   ].join('\n');
   return [MARKER, `## Trust Review — ${verifiedPass(result) ? 'passed' : 'not passed'}`, '',
           `PR diff evaluated: yes. Score: ${result.trustScore ?? 'unscored'}/100.`,
-          ...complianceScopeLine(result),
+          ...complianceScopeLine(result, frameworkGiven),
           ...evidenceSection(result),
           result.reportUrl ? `[Report](${result.reportUrl})` : '', ...advisory].join('\n');
 }
 
-export function buildComment(result: EvalResult, website?: WebsiteResult, mode: ReviewMode = 'enforce'): string {
-  return prComment(result, mode) + websiteComment(website);
+export function buildComment(result: EvalResult, website?: WebsiteResult, mode: ReviewMode = 'enforce',
+                             frameworkGiven = false): string {
+  return prComment(result, mode, frameworkGiven) + websiteComment(website);
 }
 
 export function statusDescription(result: EvalResult, mode: ReviewMode = 'enforce'): string {
@@ -207,7 +211,7 @@ export function statusDescription(result: EvalResult, mode: ReviewMode = 'enforc
   return `Advisory, not enforced: ${base}${score}`.slice(0, 140);
 }
 
-export async function publishResult(opts: { octokit: Octokit; owner: string; repo: string; prNumber: number; headSha: string; result: EvalResult; website?: WebsiteResult; mode?: ReviewMode }): Promise<void> {
+export async function publishResult(opts: { octokit: Octokit; owner: string; repo: string; prNumber: number; headSha: string; result: EvalResult; website?: WebsiteResult; mode?: ReviewMode; frameworkGiven?: boolean }): Promise<void> {
   const { octokit, owner, repo, prNumber, headSha, result } = opts;
   const mode = opts.mode ?? 'enforce';
   // Publish the gate first. A comment failure can never suppress commit status.
@@ -227,7 +231,7 @@ export async function publishResult(opts: { octokit: Octokit; owner: string; rep
     // Same bounded pagination contract as the local runner.
     if (page.url && new URL(page.url).searchParams.get('page') === '10') throw new Error('Too many comment pages.');
   }
-  const body = buildComment(result, opts.website, mode);
+  const body = buildComment(result, opts.website, mode, opts.frameworkGiven ?? false);
   if (commentId) await octokit.rest.issues.updateComment({ owner, repo, comment_id: commentId, body });
   else await octokit.rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
 }
