@@ -5,6 +5,13 @@ import * as yaml from 'js-yaml';
 const CONFIG_PATH = '.trustmodel.yml';
 const MAX_CONFIG_BYTES = 65536;
 
+// TRUS-2790: where the AI is used and the team's role under the law, declared by
+// the customer and never guessed. The same lists the gateway accepts
+// (aurora-gateway agent_evaluation/compliance_scope.py); it rejects any other value.
+export const JURISDICTIONS: readonly string[] = ['EU', 'US', 'US-CA', 'US-NY'];
+export const PARTY_ROLES: readonly string[] = ['provider', 'deployer', 'controller', 'processor', 'covered_entity',
+                                               'business_associate', 'debt_collector'];
+
 export type ReviewMode = 'advisory' | 'enforce';
 export const REVIEW_MODES: readonly ReviewMode[] = ['advisory', 'enforce'];
 
@@ -15,6 +22,8 @@ export interface Config {
   // enforce makes a below-threshold or unscored PR a failing commit status.
   mode: ReviewMode;
   framework?: string;
+  jurisdiction?: string;
+  partyRole?: string;
   detectPatterns: string[];
   baseUrl: string;
   // True when the PR's own .trustmodel.yml differs from the base branch's and
@@ -45,7 +54,8 @@ function readConfigAtBase(baseSha: string): string | undefined {
 // to .trustmodel.yml applies from the first PR after it is merged.
 export async function readTrustmodelConfig(overrides: Omit<Config, 'threshold' | 'mode' | 'prConfigIgnored'> & { threshold?: number; mode?: string; baseSha: string }): Promise<Config> {
   const { baseSha, ...rest } = overrides;
-  let doc: { detect?: unknown; eval?: { threshold?: unknown; framework?: unknown; mode?: unknown } } = {};
+  let doc: { detect?: unknown; eval?: { threshold?: unknown; framework?: unknown; mode?: unknown;
+                                       jurisdiction?: unknown; party_role?: unknown } } = {};
   const raw = readConfigAtBase(baseSha);
   let prCopy: string | undefined;
   try { prCopy = existsSync(CONFIG_PATH) ? readFileSync(CONFIG_PATH, 'utf8') : undefined; } catch { prCopy = undefined; }
@@ -78,5 +88,15 @@ export async function readTrustmodelConfig(overrides: Omit<Config, 'threshold' |
   }
   const framework = overrides.framework || doc.eval?.framework;
   if (framework !== undefined && (typeof framework !== 'string' || framework.length > 64)) throw new Error('Invalid framework.');
-  return { ...rest, baseUrl: base.origin, threshold, framework, detectPatterns, mode: mode as ReviewMode, prConfigIgnored };
+  // Input wins, then .trustmodel.yml. Exact values only (no case folding), as the gateway requires.
+  const jurisdiction = overrides.jurisdiction || doc.eval?.jurisdiction;
+  if (jurisdiction !== undefined && (typeof jurisdiction !== 'string' || !JURISDICTIONS.includes(jurisdiction))) {
+    throw new Error(`jurisdiction must be one of ${JURISDICTIONS.join(', ')}.`);
+  }
+  const partyRole = overrides.partyRole || doc.eval?.party_role;
+  if (partyRole !== undefined && (typeof partyRole !== 'string' || !PARTY_ROLES.includes(partyRole))) {
+    throw new Error(`party_role must be one of ${PARTY_ROLES.join(', ')}.`);
+  }
+  return { ...rest, baseUrl: base.origin, threshold, framework, jurisdiction, partyRole, detectPatterns,
+           mode: mode as ReviewMode, prConfigIgnored };
 }

@@ -35,7 +35,9 @@ export async function run(): Promise<void> {
     const input = core.getInput('threshold');
     if (input && !/^[0-9]+$/.test(input)) throw new Error('Invalid threshold.');
     const cfg = await readTrustmodelConfig({ apiKey, threshold: input ? Number(input) : undefined,
-      framework: core.getInput('framework') || undefined, detectPatterns: core.getInput('detect').split(',').map(s => s.trim()).filter(Boolean),
+      framework: core.getInput('framework') || undefined,
+      jurisdiction: core.getInput('jurisdiction') || undefined, partyRole: core.getInput('party_role') || undefined,
+      detectPatterns: core.getInput('detect').split(',').map(s => s.trim()).filter(Boolean),
       baseUrl: core.getInput('base_url') || 'https://api.trustmodel.ai', mode: core.getInput('mode') || undefined,
       baseSha: pr.base.sha });
     mode = cfg.mode;

@@ -23,7 +23,15 @@ inputs:
     required: false
     default: ''
   framework:
-    description: 'Optional framework metadata.'
+    description: 'Optional compliance framework (nist-ai-rmf, eu-ai-act, iso-42001, owasp-llm, nyc-ll144, eeoc, ecoa, fda-samd). Named to the Compliance judge and shown in the PR comment.'
+    required: false
+    default: ''
+  jurisdiction:
+    description: 'Optional. Where the AI is used: EU, US, US-CA or US-NY. Shown with the Compliance score; never changes the score. Overrides eval.jurisdiction in .trustmodel.yml.'
+    required: false
+    default: ''
+  party_role:
+    description: 'Optional. Your role under the law: provider, deployer, controller, processor, covered_entity, business_associate or debt_collector. Shown with the Compliance score; never changes the score. Overrides eval.party_role in .trustmodel.yml.'
     required: false
     default: ''
   detect:

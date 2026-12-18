@@ -1,5 +1,5 @@
 import * as github from '@actions/github';
-import { EvalResult, NotRunReason, Finding, verifiedPass, commitState } from './eval';
+import { EvalResult, NotRunReason, Finding, LAW_NAMES, verifiedPass, commitState } from './eval';
 import { ReviewMode } from './config';
 import { WebsiteResult, websiteComment } from './website';
 export const MARKER = '<!-- trustmodel-trust-review -->';
@@ -152,6 +152,23 @@ export function evidenceSection(result: EvalResult): string[] {
   return out;
 }
 
+// TRUS-2790: which law, jurisdiction and role the Compliance score was checked
+// against. Built only from fixed names and allowlisted codes. Empty when the
+// server sent no scope, so the comment is unchanged for older gateways.
+export function complianceScopeLine(result: EvalResult): string[] {
+  const scope = result.complianceScope;
+  if (!scope) return [];
+  const laws = scope.frameworks.map(k => `${LAW_NAMES[k]} (\`${k}\`)`);
+  const what = laws.length ? `checked against ${laws.join(', ')}`
+    : scope.unnamedFrameworks ? 'checked against a framework this Action version cannot name; update the Action to see it'
+    : 'checked against general regulatory patterns (no `framework` set)';
+  const parts = [`**Compliance:** ${what}.`];
+  if (scope.jurisdiction) parts.push(`Jurisdiction: \`${scope.jurisdiction}\`.`);
+  if (scope.partyRole) parts.push(`Role: ${scope.partyRole.replace(/_/g, ' ')}.`);
+  parts.push(`Assessed by TrustModel${scope.asOf ? ` on ${scope.asOf}` : ''}.`);
+  return ['', parts.join(' ')];
+}
+
 function prComment(result: EvalResult, mode: ReviewMode): string {
   const advisory = mode === 'advisory' && !verifiedPass(result) ? ['', ADVISORY_NOTE] : [];
   const notRun = !result.prDiffEvaluated && result.reason ? NOT_RUN[result.reason] : undefined;
@@ -169,6 +186,7 @@ function prComment(result: EvalResult, mode: ReviewMode): string {
   ].join('\n');
   return [MARKER, `## Trust Review — ${verifiedPass(result) ? 'passed' : 'not passed'}`, '',
           `PR diff evaluated: yes. Score: ${result.trustScore ?? 'unscored'}/100.`,
+          ...complianceScopeLine(result),
           ...evidenceSection(result),
           result.reportUrl ? `[Report](${result.reportUrl})` : '', ...advisory].join('\n');
 }

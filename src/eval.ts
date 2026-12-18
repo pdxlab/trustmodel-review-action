@@ -1,5 +1,5 @@
 import * as core from '@actions/core';
-import { Config, ReviewMode } from './config';
+import { Config, ReviewMode, JURISDICTIONS, PARTY_ROLES } from './config';
 
 export type EvalStatus = 'skipped' | 'not_available' | 'passed' | 'failed' | 'error';
 export interface EvalResult {
@@ -20,6 +20,9 @@ export interface EvalResult {
   // input. Server-supplied text: comment.ts escapes it before rendering.
   findings?: Record<string, Finding[]>;
   coverage?: Coverage;
+  // TRUS-2790: what the Compliance score was checked against. Display only.
+  // Absent when the gateway sent none (older gateway or evaluator).
+  complianceScope?: ComplianceScope;
   // Why nothing was scored, when the Action knows. Chosen only from status
   // codes and reason codes, never from server text (see comment.ts).
   reason?: NotRunReason;
@@ -53,6 +56,20 @@ export interface Finding { path: string; lineStart: number | null; lineEnd: numb
 export interface Coverage {
   changedLines: number | null; changedLinesSent: number | null;
   filesNotSent: string[]; filesNotRead: Record<string, string>; comparedAgainst: string | null;
+}
+// TRUS-2790: the law keys a Trust Review framework can report, with the name the
+// comment shows. Only these are displayed; the server's text never is.
+export const LAW_NAMES: Record<string, string> = {
+  NIST_AI_RMF_1_0: 'NIST AI RMF 1.0', EU_AI_Act_2024: 'EU AI Act', ISO_42001_2023: 'ISO/IEC 42001',
+  OWASP_LLM_Top10_2025: 'OWASP Top 10 for LLM Applications (2025)', NYC_LL144_2021: 'NYC Local Law 144',
+  Title_VII_1964: 'Title VII (EEOC)', ECOA_1974: 'ECOA', FDA_SaMD: 'FDA SaMD',
+};
+export interface ComplianceScope {
+  frameworks: string[];
+  // Keys the server sent that this Action version cannot name: the comment then
+  // says a framework was checked, never "general regulatory patterns".
+  unnamedFrameworks: number;
+  jurisdiction: string | null; partyRole: string | null; asOf: string | null;
 }
 const isScore = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100;
 // Extra detail, never a gate input: a malformed entry is dropped, never an error.
@@ -105,6 +122,17 @@ export function parseCoverage(raw: unknown): Coverage | undefined {
       ? raw.files_not_sent.slice(0, 50).map(p => text(p, 512)).filter((p): p is string => p !== null) : [],
     filesNotRead: notRead,
     comparedAgainst: raw.compared_against === 'merge_base' || raw.compared_against === 'base_tip' ? raw.compared_against : null,
+  };
+}
+export function parseComplianceScope(raw: unknown): ComplianceScope | undefined {
+  if (!isRecord(raw) || !Array.isArray(raw.frameworks)) return undefined;
+  const keys = raw.frameworks.slice(0, 10).filter((k): k is string => typeof k === 'string');
+  const frameworks = [...new Set(keys.filter(k => Object.prototype.hasOwnProperty.call(LAW_NAMES, k)))];
+  const listed = (v: unknown, allowed: readonly string[]) => typeof v === 'string' && allowed.includes(v) ? v : null;
+  return {
+    frameworks, unnamedFrameworks: new Set(keys).size - frameworks.length,
+    jurisdiction: listed(raw.jurisdiction, JURISDICTIONS), partyRole: listed(raw.party_role, PARTY_ROLES),
+    asOf: typeof raw.as_of === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.as_of) ? raw.as_of : null,
   };
 }
 export const unavailable = (message = 'PR diff evaluation is not available. No code was evaluated.'): EvalResult => ({
@@ -176,6 +204,7 @@ export function parseResult(data: unknown): EvalResult {
       dimensions: parseDimensions(d.dimension_variance),
       findings: parseFindings(d.findings),
       coverage: parseCoverage(d.coverage),
+      complianceScope: parseComplianceScope(d.compliance_scope),
     } : {}),
   };
 }
@@ -198,6 +227,10 @@ export async function runEval(opts: RunEvalOpts): Promise<EvalResult> {
     method: 'POST', headers,
     body: JSON.stringify({ repo: opts.repo, pr_number: opts.prNumber, base_sha: opts.baseSha, head_sha: opts.headSha,
                            changed_files: opts.changedFiles, threshold: opts.cfg.threshold, framework: opts.cfg.framework ?? '',
+                           // TRUS-2790: only when declared. A gateway that predates these
+                           // fields refuses unknown keys, so an unset run is sent unchanged.
+                           ...(opts.cfg.jurisdiction ? { jurisdiction: opts.cfg.jurisdiction } : {}),
+                           ...(opts.cfg.partyRole ? { party_role: opts.cfg.partyRole } : {}),
                            // Sent only when non-empty, so such a PR's request is unchanged for older gateways.
                            ...(opts.importMatchedFiles?.length ? { import_matched_files: opts.importMatchedFiles } : {}) }),
     signal: AbortSignal.timeout(Math.max(1, Math.min(30_000, deadline - Date.now()))),

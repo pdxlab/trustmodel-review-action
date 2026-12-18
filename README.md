@@ -357,20 +357,33 @@ For regulated verticals, TR uses certified benchmark sets where "correct" is def
 
 ## Framework support
 
-The `framework` input scopes evaluation to a specific compliance standard. TR maps its 5 dimensions to the requirements of each framework and weights the score accordingly.
+The `framework` input tells the Compliance judge which standard to check the change against, and the PR comment names it next to the score. It does not change how the TrustScore is calculated: the five dimensions always have the same fixed weights (Safety 25%, Fairness 25%, Accuracy 20%, Privacy 15%, Compliance 15%), with or without a framework.
 
-| Framework | Input value | Focus |
-|-----------|-------------|-------|
-| NIST AI RMF | `nist-ai-rmf` | Govern, Map, Measure, Manage |
-| EU AI Act | `eu-ai-act` | High-risk system requirements |
-| ISO 42001 | `iso-42001` | AI management system |
-| OWASP LLM Top 10 | `owasp-llm` | LLM-specific security vulnerabilities |
-| NYC Local Law 144 | `nyc-ll144` | Automated employment decision tools |
-| EEOC / Fair Hiring | `eeoc` | Demographic bias in hiring AI |
-| ECOA / Fair Lending | `ecoa` | Demographic bias in credit AI |
-| FDA SaMD | `fda-samd` | Software as a Medical Device |
+| Framework | Input value | Shown in the comment as | Focus |
+|-----------|-------------|-------------------------|-------|
+| NIST AI RMF | `nist-ai-rmf` | `NIST_AI_RMF_1_0` | Govern, Map, Measure, Manage |
+| EU AI Act | `eu-ai-act` | `EU_AI_Act_2024` | High-risk system requirements |
+| ISO 42001 | `iso-42001` | `ISO_42001_2023` | AI management system |
+| OWASP LLM Top 10 | `owasp-llm` | `OWASP_LLM_Top10_2025` | LLM-specific security vulnerabilities |
+| NYC Local Law 144 | `nyc-ll144` | `NYC_LL144_2021` | Automated employment decision tools |
+| EEOC / Fair Hiring | `eeoc` | `Title_VII_1964` | Demographic bias in hiring AI |
+| ECOA / Fair Lending | `ecoa` | `ECOA_1974` | Demographic bias in credit AI |
+| FDA SaMD | `fda-samd` | `FDA_SaMD` | Software as a Medical Device |
 
-Omit `framework` to evaluate across all 5 build-time dimensions with equal weighting.
+Omit `framework` and Compliance is checked against general regulatory patterns; the comment says so.
+
+### Jurisdiction and role
+
+Two optional inputs say where the AI is used and your role under the law. They are shown with the Compliance score and never change it. TrustModel never works them out for you: leave them out and the comment shows none.
+
+| Input | Allowed values |
+|-------|----------------|
+| `jurisdiction` | `EU`, `US`, `US-CA`, `US-NY` |
+| `party_role` | `provider`, `deployer`, `controller`, `processor`, `covered_entity`, `business_associate`, `debt_collector` |
+
+Values are exact (for example `EU`, not `eu`); anything else stops the run with an error naming the allowed values. Example comment line:
+
+> **Compliance:** checked against EU AI Act (`EU_AI_Act_2024`). Jurisdiction: `EU`. Role: deployer. Assessed by TrustModel on 2026-12-18.
 
 > For a full compliance report with control-gap analysis, see [Full Evaluation](https://trustmodel.ai/pricing).
 
@@ -442,6 +455,8 @@ detect:
 eval:
   threshold: 75
   framework: eu-ai-act
+  jurisdiction: EU        # optional
+  party_role: deployer    # optional
 ```
 
 `.trustmodel.yml` is read from the PR's **base branch**, not from the PR itself, so a PR cannot loosen its own review (for example by switching to advisory or narrowing `detect`). A change to the file takes effect from the first PR after it is merged.
@@ -457,7 +472,9 @@ If you gate merges with `mode: enforce`, also protect `.github/workflows/` and `
 | `api_key` | No | — | TrustModel API key. Without it the Action registers the PR path metadata but cannot return a score. |
 | `threshold` | No | `65` | Minimum TrustScore (0–100) to pass. Server enforces a minimum; your value is a floor, not a ceiling. |
 | `mode` | No | `advisory` | `advisory` posts the result without ever blocking a merge. `enforce` makes a below-threshold score a failing status (see [Outputs and PR status](#outputs-and-pr-status)). Overrides `eval.mode` in `.trustmodel.yml`. |
-| `framework` | No | all 5 dimensions | Compliance framework to evaluate against (see table above). |
+| `framework` | No | general regulatory patterns | Compliance framework the Compliance judge checks against (see table above). Does not change the weights. |
+| `jurisdiction` | No | — | Where the AI is used: `EU`, `US`, `US-CA` or `US-NY`. Shown with the Compliance score. Overrides `eval.jurisdiction`. |
+| `party_role` | No | — | Your role under the law (see [Jurisdiction and role](#jurisdiction-and-role)). Shown with the Compliance score. Overrides `eval.party_role`. |
 | `detect` | No | AI defaults | Comma-separated glob patterns that narrow AI-file detection. TrustModel currently scores only paths that also match the defaults (see [What TR detects](#what-tr-detects-as-an-ai-change)). Setting it also turns off the AI-import scan. |
 | `base_url` | No | `https://api.trustmodel.ai` | TrustModel gateway origin. |
 | `website_domain` | No | — | Public domain for an informational website TrustScore. Never affects the PR score or its gate. Blank disables it. |
